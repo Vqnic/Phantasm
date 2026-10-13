@@ -1,0 +1,12 @@
+[
+    {
+        "attackID": 0,
+        "attackLib": "CleverHans",
+        "attackName": "attack 1"
+    },
+    {
+        "attackID": 1,
+        "attackLib": "AutoAttack",
+        "attackName": "attack 2"
+    }
+]
