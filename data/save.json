@@ -8,5 +8,10 @@
         "attackID": 1,
         "attackLib": "AutoAttack",
         "attackName": "attack 2"
+    },
+    {
+        "attackID": 3,
+        "attackLib": "CleverHans",
+        "attackName": "attack 3"
     }
 ]

@@ -10,9 +10,11 @@ import cleverhans
 import json
 import os
 
+st.set_page_config(layout="wide")
 
 # Open up the save file
 savePath = os.path.join("data",  "save.json")
+
 
 if "attacks" not in st.session_state:
     try: # Opens the last saved setup.
@@ -23,16 +25,6 @@ if "attacks" not in st.session_state:
         st.toast(f"Error reading the save file...", icon='😬', duration=2)
 
 attacks = st.session_state.attacks
-
-
-# Controls 
-importControls = st.container(horizontal=True)
-with importControls:
-    # Save Button
-    if st.button("Select Pytorch Model"): # Will let them add a model
-        st.toast(":red[WIP, not added yet!]", icon='😬', duration=2)
-    if st.button("Select Image Dataset"): # Will let them import a dataset
-        st.toast(":red[WIP, not added yet!]", icon='😬', duration=2)
 
 # Attack Config (huge wip, I was just testing out the dialog)
 @st.dialog("Add an attack!")
@@ -74,36 +66,43 @@ def addAttack():
         })
         st.rerun()
 
-# Attack Configs
-attackDisplay = st.container(border=True)
-with attackDisplay:
-    attackControls = st.container(horizontal=True)
-    with attackControls:
-        if st.button("Save Attacks"):
-            with open(savePath, "w", encoding="utf-8") as f:
-                json.dump(attacks, f, indent=4)
-            st.toast(":green[Saved to file!]", icon='👍', duration=2)
-        if st.button("Add Attack"):
-            addAttack()
-            # st.toast(":red[WIP, not added yet!]", icon='😬', duration=2)
-    if(len(attacks) > 0):
-        if attackControls.button("Run Attacks"):
-            st.toast(":red[WIP, not added yet!]", icon='😬', duration=2)
-
-        with st.container():    
+st.title("Adversarial Attack Configurator")
+with st.container(horizontal=True):
+    # Attack Configs
+    attackDisplay = st.container(height=500, border=False)
+    with attackDisplay:
+        if(len(attacks) > 0):
             attacksDisplay = st.columns(len(attacks), border=True)
             for col, attackInfo in zip(attacksDisplay, attacks):
-                col.header(f"{attackInfo['attackLib']} - {attackInfo['attackName']}")
+                col.write(f"**Library**: {attackInfo['attackLib']}")
+                col.write(f"**Attack Name**: {attackInfo['attackName']}")
                 col.write(f"Attack info and parameters will go here")
-                if col.button(f"Delete Attack", key=f"delete_{attackInfo['attackID']}"):
+                if col.button(f":red[Delete Attack]", key=f"delete_{attackInfo['attackID']}"):
                     attacks[:] = [
                         attack for attack in attacks
                         if attack["attackID"] != attackInfo["attackID"]
                     ]
                     st.rerun()
-    else:
-        st.text(f"You haven't added any attacks yet!") #For when there's nothing
+        else:
+            st.text(f"You haven't added any attacks yet!") #For when there's nothing
 
-# Results will go here and some nice graphs :)
-with st.container(border=True):
-    st.text(f"Results and graphs will go here from the models after it s run!")
+    # Results will go here and some nice graphs :)
+    with st.container(border=True, height=500):
+        st.text(f"Results and graphs will go here from the models after it's run!")
+
+with st.sidebar:
+    st.header("Adversarial Attack Configurator")
+    st.text("This is a work in progress, but you can add attacks and save them to a file!")
+    if st.button("Select Pytorch Model"): # Will let them add a model
+       st.toast(":red[WIP, not added yet!]", icon='😬', duration=2)
+    if st.button("Select Image Dataset"): # Will let them import a dataset
+        st.toast(":red[WIP, not added yet!]", icon='😬', duration=2)
+    if st.button("Add Attack"):
+        addAttack()
+    if(len(attacks) > 0):
+        if st.button(":blue[Run Attacks]"):
+            st.toast(":red[WIP, not added yet!]", icon='😬', duration=2)
+    if st.button(":green[Save Attacks]"):
+        with open(savePath, "w", encoding="utf-8") as f:
+            json.dump(attacks, f, indent=4)
+        st.toast(":green[Saved to file!]", icon='👍', duration=2)
