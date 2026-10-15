@@ -1,17 +1,30 @@
-[
-    {
-        "attackID": 0,
-        "attackLib": "CleverHans",
-        "attackName": "attack 1"
-    },
-    {
-        "attackID": 1,
-        "attackLib": "AutoAttack",
-        "attackName": "attack 2"
-    },
-    {
-        "attackID": 3,
-        "attackLib": "CleverHans",
-        "attackName": "attack 3"
-    }
-]
+{
+    "model": "filename",
+    "datatset": "datasetname",
+    "attacks": [
+        {
+            "attackID": 1,
+            "attackLib": "AutoAttack",
+            "attackName": "attack 2",
+            "attackParams": {
+                "param1": "value1",
+                "param2": "value2"
+            }
+        },
+        {
+            "attackID": 3,
+            "attackLib": "CleverHans",
+            "attackName": "attack 3",
+            "attackParams": {
+                "param1": "value1",
+                "param2": "value2"
+            }
+        },
+        {
+            "attackID": 4,
+            "attackLib": "Foolbox",
+            "attackName": "example attack",
+            "attackParams": {}
+        }
+    ]
+}

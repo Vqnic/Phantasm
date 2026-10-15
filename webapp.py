@@ -16,15 +16,15 @@ st.set_page_config(layout="wide")
 savePath = os.path.join("data",  "save.json")
 
 
-if "attacks" not in st.session_state:
+if "saveData" not in st.session_state:
     try: # Opens the last saved setup.
         with open(savePath, "r", encoding="utf-8") as file:
-            st.session_state.attacks = json.load(file)
-    except json.JSONDecodeError:
-        st.session_state.attacks = []
+            st.session_state.saveData = json.load(file)
+    except (json.JSONDecodeError, ValueError):
+        st.session_state.saveData = {"attacks": []}
         st.toast(f"Error reading the save file...", icon='😬', duration=2)
 
-attacks = st.session_state.attacks
+attacks = st.session_state.saveData["attacks"]
 
 # Attack Config (huge wip, I was just testing out the dialog)
 @st.dialog("Add an attack!")
@@ -58,11 +58,12 @@ def addAttack():
 
     # TODO: I will add parameters specific for the attacks.
 
-    if st.button("Submit"):
-        st.session_state.attacks.append({
-            "attackID": len(st.session_state.attacks) + 1,
+    if st.button("Submit") and library and attackName:
+        attacks.append({
+            "attackID": max((attack.get("attackID", -1) for attack in attacks), default=-1) + 1,
             "attackLib": library,
-            "attackName": attackName
+            "attackName": attackName,
+            "attackParams": {}
         })
         st.rerun()
 
@@ -104,5 +105,5 @@ with st.sidebar:
             st.toast(":red[WIP, not added yet!]", icon='😬', duration=2)
     if st.button(":green[Save Attacks]"):
         with open(savePath, "w", encoding="utf-8") as f:
-            json.dump(attacks, f, indent=4)
+            json.dump(st.session_state.saveData, f, indent=4)
         st.toast(":green[Saved to file!]", icon='👍', duration=2)
