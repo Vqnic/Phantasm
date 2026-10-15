@@ -7,26 +7,17 @@ import art.attacks
 import foolbox
 import cleverhans
 
-import json
-import os
+import configManager
 
 st.set_page_config(layout="wide")
 
-# Open up the save file
-savePath = os.path.join("data",  "save.json")
+if "configManager" not in st.session_state:
+    st.session_state.configManager = configManager.ConfigManager()
 
+attackConfig = st.session_state.configManager
+attacks = attackConfig.getAttacks()
 
-if "saveData" not in st.session_state:
-    try: # Opens the last saved setup.
-        with open(savePath, "r", encoding="utf-8") as file:
-            st.session_state.saveData = json.load(file)
-    except (json.JSONDecodeError, ValueError):
-        st.session_state.saveData = {"attacks": []}
-        st.toast(f"Error reading the save file...", icon='😬', duration=2)
-
-attacks = st.session_state.saveData["attacks"]
-
-# Attack Config (huge wip, I was just testing out the dialog)
+# Specify Attack UI (huge wip, I was just testing out the dialog)
 @st.dialog("Add an attack!")
 def addAttack():
     st.write(f"Enter attack info here")
@@ -59,12 +50,7 @@ def addAttack():
     # TODO: I will add parameters specific for the attacks.
 
     if st.button("Submit") and library and attackName:
-        attacks.append({
-            "attackID": max((attack.get("attackID", -1) for attack in attacks), default=-1) + 1,
-            "attackLib": library,
-            "attackName": attackName,
-            "attackParams": {}
-        })
+        attackConfig.addAttack(library, attackName)
         st.rerun()
 
 st.title("Adversarial Attack Configurator")
@@ -79,10 +65,7 @@ with st.container(horizontal=True):
                 col.write(f"**Attack Name**: {attackInfo['attackName']}")
                 col.write(f"Attack info and parameters will go here")
                 if col.button(f":red[Delete Attack]", key=f"delete_{attackInfo['attackID']}"):
-                    attacks[:] = [
-                        attack for attack in attacks
-                        if attack["attackID"] != attackInfo["attackID"]
-                    ]
+                    attackConfig.deleteAttack(attackInfo["attackID"])
                     st.rerun()
         else:
             st.text(f"You haven't added any attacks yet!") #For when there's nothing
@@ -104,6 +87,5 @@ with st.sidebar:
         if st.button(":blue[Run Attacks]"):
             st.toast(":red[WIP, not added yet!]", icon='😬', duration=2)
     if st.button(":green[Save Attacks]"):
-        with open(savePath, "w", encoding="utf-8") as f:
-            json.dump(st.session_state.saveData, f, indent=4)
+        attackConfig.saveConfig()
         st.toast(":green[Saved to file!]", icon='👍', duration=2)
