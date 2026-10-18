@@ -178,8 +178,7 @@ with st.sidebar:
         else:
             st.info("Select or create a project before choosing a model.")
 
-    if datasetColumn.button("Select Image Dataset"):  # Will let them import a dataset
-        st.toast(":red[WIP, not added yet!]", icon="😬", duration=2)
+    datasetColumn.selectbox("Select Dataset", options=["CIFAR-10"]):  # Will let them select a predefined dataset to use for the attacks. (temporarily only cifar-10)
 
     attacks = attackConfig.getAttacks()
     if attackConfig.projectName and st.button("Add Attack"):
