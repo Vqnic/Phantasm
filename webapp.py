@@ -178,7 +178,7 @@ with st.sidebar:
         else:
             st.info("Select or create a project before choosing a model.")
 
-    datasetColumn.selectbox("Select Dataset", options=["CIFAR-10"]):  # Will let them select a predefined dataset to use for the attacks. (temporarily only cifar-10)
+    datasetColumn.selectbox("Select Dataset", options=["CIFAR-10"])  # Will let them select a predefined dataset to use for the attacks. (temporarily only cifar-10)
 
     attacks = attackConfig.getAttacks()
     if attackConfig.projectName and st.button("Add Attack"):
