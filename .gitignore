@@ -1,0 +1,20 @@
+
+# CIFAR-10 dataset
+data/datasets/
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+
+# Virtual environments
+.venv/
+venv/
+
+# Environment variables
+.env
+.env.*
+
+# Editor-specific files
+.vscode/
+  
