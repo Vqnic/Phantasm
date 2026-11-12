@@ -40,8 +40,8 @@ def loadCifar10TestLoader(datasetsRoot, batchSize=64, numWorkers=0):
         cifar10TestLoader = DataLoader(
             cifar10TestDataset,
             batch_size=batchSize,
+            num_workers=8, # I was at only 800mb ram but 50% cpu usage, so I upped the amount of workers
             shuffle=False,
-            num_workers=numWorkers,
         )
     except Exception as error:
         raise RuntimeError("Failed to create a DataLoader for CIFAR-10") from error

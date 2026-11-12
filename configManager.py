@@ -129,7 +129,7 @@ class ConfigManager:
     def getAttacks(self):
         return self.config["attacks"]
 
-    def addAttack(self, attackLib, attackName, attackParams=None):
+    def addAttack(self, attackLib, attackName, attackParams=None, displayName=None):
         if attackParams is None:
             attackParams = {}
         if not isinstance(attackParams, dict):
@@ -141,6 +141,7 @@ class ConfigManager:
             "attackLib": attackLib,
             "attackName": attackName,
             "attackParams": attackParams,
+            "displayName": displayName or f"{attackLib} {attackName}",
         }
         attacks.append(attack)
         return attack
@@ -148,3 +149,14 @@ class ConfigManager:
     def deleteAttack(self, attackID):
         attacks = self.getAttacks()
         attacks[:] = [attack for attack in attacks if attack.get("attackID") != attackID]
+
+    def isSaved(self):
+        """Check if the current configuration matches what's saved on disk."""
+        if self.projectName is None:
+            return False
+        
+        try:
+            savedConfig = self.loadConfig(self.projectName)
+            return savedConfig == self.config
+        except (OSError, ValueError):
+            return False

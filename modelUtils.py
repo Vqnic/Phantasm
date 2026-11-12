@@ -1,10 +1,14 @@
 import hashlib
+import io
 import os
+import pickle
 from collections.abc import Mapping
 
 import streamlit as st
 import torch
 import torch.nn as nn
+
+import validationUtils
 
 PRETRAINED_MODEL_CONFIG_NAME = "pretrained_cifar10_resnet18"
 PRETRAINED_MODEL_DISPLAY_NAME = "Pretrained CIFAR-10 ResNet-18"
@@ -14,18 +18,15 @@ CIFAR10_MEAN = [0.4914, 0.4822, 0.4465]
 CIFAR10_STD = [0.2471, 0.2435, 0.2616]
 
 
-def _computeSha256(filePath):
-    hashObject = hashlib.sha256()
-    with open(filePath, "rb") as file:
-        for chunk in iter(lambda: file.read(1024 * 1024), b""):
-            hashObject.update(chunk)
-    return hashObject.hexdigest().upper()
+class _NormalizedModel(torch.nn.Module):
+    def __init__(self, model, mean, std):
+        super().__init__()
+        self.model = model
+        self.register_buffer("mean", torch.tensor(mean, dtype=torch.float32).view(1, -1, 1, 1))
+        self.register_buffer("std", torch.tensor(std, dtype=torch.float32).view(1, -1, 1, 1))
 
-
-def _isTensorStateDict(value):
-    if not isinstance(value, Mapping) or not value:
-        return False
-    return all(isinstance(name, str) and isinstance(tensor, torch.Tensor) for name, tensor in value.items())
+    def forward(self, x):
+        return self.model((x - self.mean) / self.std)
 
 
 def _conv3x3(inPlanes, outPlanes, stride=1, groups=1, dilation=1):
@@ -141,7 +142,7 @@ def loadPretrainedCifar10Resnet18(checkpointPath, expectedSha256=PRETRAINED_MODE
     if not os.path.isfile(checkpointPath):
         raise FileNotFoundError(f"Pretrained checkpoint not found: {checkpointPath}")
 
-    actualSha256 = _computeSha256(checkpointPath)
+    actualSha256 = validationUtils._computeSha256(checkpointPath)
     expectedSha256 = str(expectedSha256).upper()
     if actualSha256 != expectedSha256:
         raise ValueError(
@@ -154,7 +155,7 @@ def loadPretrainedCifar10Resnet18(checkpointPath, expectedSha256=PRETRAINED_MODE
     except (OSError, RuntimeError, ValueError) as error:
         raise RuntimeError("Failed to load pretrained checkpoint safely on CPU") from error
 
-    if not _isTensorStateDict(checkpoint):
+    if not validationUtils._is_state_dict(checkpoint):
         raise ValueError("Checkpoint is not a valid tensor state dictionary")
 
     model = buildCifar10Resnet18()

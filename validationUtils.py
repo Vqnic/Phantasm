@@ -1,8 +1,18 @@
+import hashlib
 import io
 import pickle
 from collections.abc import Mapping
 
 import torch
+
+
+def _computeSha256(filePath):
+    hashObject = hashlib.sha256()
+    with open(filePath, "rb") as file:
+        for chunk in iter(lambda: file.read(1024 * 1024), b""):
+            hashObject.update(chunk)
+    return hashObject.hexdigest().upper()
+
 
 def _is_state_dict(value):
     if not isinstance(value, Mapping) or not value:
@@ -23,7 +33,7 @@ def _contains_state_dict(value):
 
 
 def validatePytorchModel(modelBytes):
-    """Raise ValueError unless bytes contain a TorchScript model or tensor state dict."""
+    # Raise ValueError unless bytes contain a TorchScript model or tensor state dict.
     if not isinstance(modelBytes, bytes) or not modelBytes:
         raise ValueError("The selected file is empty or could not be read")
 
