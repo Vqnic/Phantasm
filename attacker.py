@@ -232,3 +232,85 @@ def evaluateAttackOutcome(model, dataLoader, adversarialExamples, normalization=
         "robustAccuracy": advCorrect / total if total else 0.0,
         "attackSuccess": flipped / cleanCorrect if cleanCorrect else 0.0,
     }
+
+
+def collectRetainedImagePairs(
+    model,
+    dataLoader,
+    adversarialExamples,
+    datasetIndices,
+    normalization=None,
+    device="cpu",
+    maxPairs=20,
+):
+    """
+    Retain up to maxPairs image pairs in evaluation order.
+
+    Priority:
+    1) Samples where clean prediction is correct and adversarial prediction is wrong.
+    2) Other evaluated samples, preserving order.
+    """
+    if maxPairs <= 0:
+        return []
+
+    model = _prepareModel(model, normalization, device)
+
+    successfulPairs = []
+    fallbackPairs = []
+    index = 0
+
+    if datasetIndices is None:
+        datasetIndices = []
+
+    with torch.no_grad():
+        for images, labels in dataLoader:
+            batchSize = labels.size(0)
+            if index + batchSize > len(adversarialExamples):
+                break
+
+            imagesDevice = images.to(device)
+            labelsDevice = labels.to(device)
+            advBatch = adversarialExamples[index:index + batchSize].to(device)
+
+            cleanPredictions = model(imagesDevice).argmax(dim=1)
+            adversarialPredictions = model(advBatch).argmax(dim=1)
+
+            for sampleOffset in range(batchSize):
+                sampleIndex = index + sampleOffset
+                datasetIndex = (
+                    int(datasetIndices[sampleIndex])
+                    if sampleIndex < len(datasetIndices)
+                    else int(sampleIndex)
+                )
+
+                labelValue = int(labelsDevice[sampleOffset].item())
+                cleanPredictionValue = int(cleanPredictions[sampleOffset].item())
+                adversarialPredictionValue = int(adversarialPredictions[sampleOffset].item())
+                attackSucceeded = bool(
+                    cleanPredictionValue == labelValue
+                    and adversarialPredictionValue != labelValue
+                )
+
+                pairRecord = {
+                    "datasetIndex": datasetIndex,
+                    "label": labelValue,
+                    "cleanPrediction": cleanPredictionValue,
+                    "adversarialPrediction": adversarialPredictionValue,
+                    "attackSucceeded": attackSucceeded,
+                    "originalImage": images[sampleOffset].detach().cpu().clamp(0.0, 1.0),
+                    "adversarialImage": advBatch[sampleOffset].detach().cpu().clamp(0.0, 1.0),
+                }
+
+                if attackSucceeded:
+                    successfulPairs.append(pairRecord)
+                else:
+                    fallbackPairs.append(pairRecord)
+
+            index += batchSize
+
+    retainedPairs = successfulPairs[:maxPairs]
+    remainingSlots = maxPairs - len(retainedPairs)
+    if remainingSlots > 0:
+        retainedPairs.extend(fallbackPairs[:remainingSlots])
+
+    return retainedPairs

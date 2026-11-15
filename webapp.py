@@ -1,10 +1,15 @@
 import hashlib
+import io
+import json
 import os
+import zipfile
 
 import streamlit as st
 
 import torch
 import plotly.graph_objects as go
+from PIL import Image
+from torch.utils.data import DataLoader, Subset
 
 import attacker
 import configManager
@@ -52,6 +57,111 @@ def formatAttackParamLabel(paramName):
     return readableName.strip().title() if readableName.strip() else str(paramName)
 
 
+def createAttackSignature(attackInfo):
+    signaturePayload = {
+        "attackLib": attackInfo.get("attackLib"),
+        "attackName": attackInfo.get("attackName"),
+        "attackParams": attackInfo.get("attackParams", {}),
+        "displayName": attackInfo.get("displayName"),
+    }
+    payloadText = json.dumps(signaturePayload, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(payloadText.encode("utf-8")).hexdigest()
+
+
+def createDatasetIndicesSignature(datasetIndices):
+    if not isinstance(datasetIndices, list):
+        return ""
+    payloadText = json.dumps(datasetIndices, separators=(",", ":"))
+    return hashlib.sha256(payloadText.encode("utf-8")).hexdigest()
+
+
+def getCurrentEvaluationContext():
+    datasetIndices = st.session_state.get("loadedDatasetIndices", [])
+    return {
+        "projectName": attackConfig.projectName,
+        "model": attackConfig.config.get("model"),
+        "datasetName": st.session_state.get("loadedDatasetName"),
+        "testSizeOption": st.session_state.get("loadedTestSizeOption"),
+        "datasetCount": st.session_state.get("loadedDatasetCount", 0),
+        "datasetIndicesSignature": createDatasetIndicesSignature(datasetIndices),
+    }
+
+
+def clearEvaluationArtifacts():
+    st.session_state.pop("attackResults", None)
+    st.session_state.pop("retainedAttackImages", None)
+
+
+def findAttackResultById(attackResults, attackID):
+    attacks = attackResults.get("attacks", []) if isinstance(attackResults, dict) else []
+    for result in attacks:
+        if result.get("attackID") == attackID:
+            return result
+    return None
+
+
+def getAttackReviewAvailability(attackInfo):
+    attackResults = st.session_state.get("attackResults")
+    if not isinstance(attackResults, dict):
+        return False, None, "Run attacks first."
+
+    currentContext = getCurrentEvaluationContext()
+    resultContext = attackResults.get("evaluationContext", {})
+    if resultContext != currentContext:
+        return False, None, "Results are stale for the current project."
+
+    attackID = attackInfo.get("attackID")
+    resultEntry = findAttackResultById(attackResults, attackID)
+    if resultEntry is None:
+        return False, None, "This attack has not completed in the latest run."
+
+    expectedSignature = createAttackSignature(attackInfo)
+    if resultEntry.get("attackSignature") != expectedSignature:
+        return False, None, "This attack configuration changed. Run attacks again."
+
+    if resultEntry.get("total", 0) <= 0:
+        return False, None, "This attack did not complete successfully."
+
+    retainedImages = st.session_state.get("retainedAttackImages")
+    if not isinstance(retainedImages, dict):
+        return False, resultEntry, "No reviewable images are available for this attack yet."
+
+    retainedContext = retainedImages.get("evaluationContext", {})
+    if retainedContext != currentContext:
+        return False, resultEntry, "Retained image pairs are stale. Run attacks again."
+
+    retainedByAttack = retainedImages.get("byAttackID", {})
+    retainedForAttack = retainedByAttack.get(str(attackID)) if isinstance(retainedByAttack, dict) else None
+    if not isinstance(retainedForAttack, dict):
+        return False, resultEntry, "No reviewable images are available for this attack yet."
+
+    if retainedForAttack.get("attackSignature") != expectedSignature:
+        return False, resultEntry, "This attack configuration changed. Run attacks again."
+
+    retainedPairs = retainedForAttack.get("pairs", [])
+    if not isinstance(retainedPairs, list) or len(retainedPairs) == 0:
+        return False, resultEntry, "No reviewable images are available for this attack yet."
+
+    return True, retainedForAttack, None
+
+
+def createSelectedTestLoader(fullDataset, referenceLoader, testSizeOption):
+    if testSizeOption == "Quick Test - 100 images":
+        selectedIndices = list(range(min(100, len(fullDataset))))
+        selectedDataset = Subset(fullDataset, selectedIndices)
+        selectedLoader = DataLoader(
+            selectedDataset,
+            batch_size=referenceLoader.batch_size,
+            num_workers=referenceLoader.num_workers,
+            shuffle=False,
+        )
+    else:
+        selectedIndices = list(range(len(fullDataset)))
+        selectedLoader = referenceLoader
+
+    return selectedLoader, selectedIndices
+
+
 def runAttacksAndGenerateResults(status_placeholder):
     # Run all configured attacks and evaluate model robustness.
     dataLoader = st.session_state.get("loadedDataLoader")
@@ -63,8 +173,16 @@ def runAttacksAndGenerateResults(status_placeholder):
     if not attacks:
         st.toast("No attacks configured. Add attacks before running.", icon="⚠️")
         return
+
+    clearEvaluationArtifacts()
     
-    results = {"cleanAccuracy": 0, "attacks": []}
+    evaluationContext = getCurrentEvaluationContext()
+    results = {"cleanAccuracy": 0, "attacks": [], "evaluationContext": evaluationContext}
+    retainedImageCollections = {
+        "evaluationContext": evaluationContext,
+        "byAttackID": {},
+    }
+    datasetIndices = st.session_state.get("loadedDatasetIndices", [])
     
     try:
         with status_placeholder.container():
@@ -83,11 +201,30 @@ def runAttacksAndGenerateResults(status_placeholder):
                     try:
                         advExamples = attacker.runAttack(model, dataLoader, attack, normalization, device)
                         outcome = attacker.evaluateAttackOutcome(model, dataLoader, advExamples, normalization, device)
+                        retainedPairs = attacker.collectRetainedImagePairs(
+                            model,
+                            dataLoader,
+                            advExamples,
+                            datasetIndices,
+                            normalization,
+                            device,
+                            maxPairs=20,
+                        )
+                        retainedImageCollections["byAttackID"][str(attack["attackID"])] = {
+                            "attackID": attack["attackID"],
+                            "attackSignature": createAttackSignature(attack),
+                            "pairs": retainedPairs,
+                            "retainedCount": len(retainedPairs),
+                        }
                         
                         results["attacks"].append({
+                            "attackID": attack["attackID"],
+                            "attackSignature": createAttackSignature(attack),
                             "attackLib": attack["attackLib"],
                             "attackName": attack["attackName"],
                             "displayName": attack.get("displayName"),
+                            "retainedPairCount": len(retainedPairs),
+                            "reviewableImagesAvailable": len(retainedPairs) > 0,
                             **outcome,
                         })
                         st.write(f"✓ {attack_label} complete")
@@ -97,6 +234,7 @@ def runAttacksAndGenerateResults(status_placeholder):
                 status.update(label="Attacks complete!", state="complete")
         
         st.session_state.attackResults = results
+        st.session_state.retainedAttackImages = retainedImageCollections
         st.toast(f"✓ Completed {len(results['attacks'])} of {len(attacks)} attacks", icon="✅")
         st.rerun()
     
@@ -235,6 +373,179 @@ def confirmDeleteProject(projectName):
         st.rerun()
 
 
+@st.dialog("Review Generated Images")
+def reviewGeneratedImagesDialog(attackInfo, reviewData=None):
+    displayName = attackInfo.get("displayName", f"{attackInfo.get('attackLib', '')} {attackInfo.get('attackName', '')}")
+    st.markdown(f"**Display Name:** {displayName}")
+    st.markdown(f"**Library:** {attackInfo.get('attackLib', '')}")
+    st.markdown(f"**Attack Type:** {attackInfo.get('attackName', '')}")
+    st.markdown(f"**Attack ID:** {attackInfo.get('attackID', '')}")
+
+    attackParams = attackInfo.get("attackParams", {})
+    st.markdown("**Parameters**")
+    if isinstance(attackParams, dict) and attackParams:
+        for paramKey, paramValue in attackParams.items():
+            label = formatAttackParamLabel(str(paramKey))
+            st.markdown(f"- **{label}:** {paramValue}")
+    else:
+        st.caption("No parameters configured")
+
+    retainedPairs = []
+    if isinstance(reviewData, dict):
+        retainedPairs = reviewData.get("pairs", [])
+
+    if not isinstance(retainedPairs, list) or len(retainedPairs) == 0:
+        st.info("No retained image pairs are available for this attack yet.")
+        return
+
+    cifar10ClassNames = [
+        "airplane",
+        "automobile",
+        "bird",
+        "cat",
+        "deer",
+        "dog",
+        "frog",
+        "horse",
+        "ship",
+        "truck",
+    ]
+
+    filterOption = st.selectbox(
+        "Filter",
+        options=["All retained images", "Successful attacks only"],
+        key=f"review_filter_{attackInfo.get('attackID')}",
+    )
+
+    filteredPairs = retainedPairs
+    if filterOption == "Successful attacks only":
+        filteredPairs = [pair for pair in retainedPairs if pair.get("attackSucceeded")]
+
+    if len(filteredPairs) == 0:
+        st.info("No retained samples match the selected filter.")
+        return
+
+    sampleOptions = []
+    for sampleIndex, pair in enumerate(filteredPairs):
+        datasetIndex = pair.get("datasetIndex", "?")
+        successText = "Success" if pair.get("attackSucceeded") else "Not successful"
+        sampleOptions.append(f"Sample {sampleIndex + 1} - Dataset #{datasetIndex} ({successText})")
+
+    selectedSampleLabel = st.selectbox(
+        "Sample",
+        options=sampleOptions,
+        index=0,
+        key=f"review_sample_{attackInfo.get('attackID')}",
+    )
+    selectedPair = filteredPairs[sampleOptions.index(selectedSampleLabel)]
+
+    groundTruth = int(selectedPair.get("label", -1))
+    cleanPrediction = int(selectedPair.get("cleanPrediction", -1))
+    adversarialPrediction = int(selectedPair.get("adversarialPrediction", -1))
+    datasetIndex = selectedPair.get("datasetIndex", "?")
+    attackSucceeded = bool(selectedPair.get("attackSucceeded"))
+
+    def className(classIndex):
+        if 0 <= classIndex < len(cifar10ClassNames):
+            return cifar10ClassNames[classIndex]
+        return f"Unknown ({classIndex})"
+
+    st.markdown(f"**Dataset Index:** {datasetIndex}")
+    st.markdown(f"**Ground Truth:** {groundTruth} ({className(groundTruth)})")
+    st.markdown(f"**Clean Prediction:** {cleanPrediction} ({className(cleanPrediction)})")
+    st.markdown(
+        f"**Adversarial Prediction:** {adversarialPrediction} ({className(adversarialPrediction)})"
+    )
+    st.markdown(f"**Attack Succeeded:** {'Yes' if attackSucceeded else 'No'}")
+
+    originalImage = selectedPair.get("originalImage")
+    adversarialImage = selectedPair.get("adversarialImage")
+    if not isinstance(originalImage, torch.Tensor) or not isinstance(adversarialImage, torch.Tensor):
+        st.info("Retained image tensors are unavailable for this sample.")
+        return
+
+    originalImageToDisplay = originalImage.detach().cpu().clamp(0.0, 1.0).permute(1, 2, 0).numpy()
+    adversarialImageToDisplay = adversarialImage.detach().cpu().clamp(0.0, 1.0).permute(1, 2, 0).numpy()
+
+    originalColumn, adversarialColumn = st.columns(2)
+    with originalColumn:
+        st.markdown("**Original Image**")
+        st.image(originalImageToDisplay, use_container_width=True)
+    with adversarialColumn:
+        st.markdown("**Adversarial Image**")
+        st.image(adversarialImageToDisplay, use_container_width=True)
+
+    def sanitizeFileComponent(value):
+        text = str(value)
+        allowed = []
+        for char in text:
+            if char.isalnum() or char in ("-", "_"):
+                allowed.append(char)
+            elif char in (" ", "."):
+                allowed.append("_")
+        sanitized = "".join(allowed).strip("_")
+        return sanitized or "attack"
+
+    def tensorToPngBytes(imageTensor):
+        imageArray = imageTensor.detach().cpu().clamp(0.0, 1.0).permute(1, 2, 0).numpy()
+        imageUint8 = (imageArray * 255.0).round().clip(0, 255).astype("uint8")
+        image = Image.fromarray(imageUint8)
+        imageBuffer = io.BytesIO()
+        image.save(imageBuffer, format="PNG")
+        return imageBuffer.getvalue()
+
+    try:
+        originalPngBytes = tensorToPngBytes(originalImage)
+        adversarialPngBytes = tensorToPngBytes(adversarialImage)
+    except Exception:
+        st.info("Selected sample cannot be exported because image data is invalid.")
+        return
+
+    metadata = {
+        "projectName": attackConfig.projectName,
+        "attackID": attackInfo.get("attackID"),
+        "displayName": displayName,
+        "attackLibrary": attackInfo.get("attackLib"),
+        "attackType": attackInfo.get("attackName"),
+        "attackParams": attackParams,
+        "datasetIndex": datasetIndex,
+        "groundTruthLabel": {
+            "index": groundTruth,
+            "name": className(groundTruth),
+        },
+        "cleanPrediction": {
+            "index": cleanPrediction,
+            "name": className(cleanPrediction),
+        },
+        "adversarialPrediction": {
+            "index": adversarialPrediction,
+            "name": className(adversarialPrediction),
+        },
+        "attackSucceeded": attackSucceeded,
+    }
+
+    safeAttackName = sanitizeFileComponent(attackInfo.get("attackName", "attack"))
+    safeDisplayName = sanitizeFileComponent(displayName)
+    safeDatasetIndex = sanitizeFileComponent(datasetIndex)
+    fileStem = f"{safeDisplayName}_{safeAttackName}_idx{safeDatasetIndex}"
+
+    zipBuffer = io.BytesIO()
+    with zipfile.ZipFile(zipBuffer, mode="w", compression=zipfile.ZIP_DEFLATED) as zipFile:
+        zipFile.writestr(f"{fileStem}_original.png", originalPngBytes)
+        zipFile.writestr(f"{fileStem}_adversarial.png", adversarialPngBytes)
+        zipFile.writestr("metadata.json", json.dumps(metadata, indent=2))
+    zipBytes = zipBuffer.getvalue()
+
+    st.download_button(
+        "Download Selected Image Pair",
+        data=zipBytes,
+        file_name=f"{fileStem}.zip",
+        mime="application/zip",
+        key=f"download_pair_{attackInfo.get('attackID')}_{datasetIndex}",
+        use_container_width=True,
+    )
+
+
 # Specify Attack UI (huge wip, I was just testing out the dialog)
 @st.dialog("Add an attack!")
 def addAttack():
@@ -331,6 +642,7 @@ def addAttack():
             st.error("Display Name must contain only alphanumeric characters and spaces.")
         else:
             attackConfig.addAttack(library, attackName, attackParams, displayName if displayName else None)
+            clearEvaluationArtifacts()
             st.rerun()
 
 with st.sidebar:
@@ -357,6 +669,7 @@ with st.sidebar:
             selectedProject = st.selectbox("Project", projects, key="selected_project", disabled=attacks_running)
             if selectedProject != attackConfig.projectName:
                 attackConfig.selectProject(selectedProject)
+                clearEvaluationArtifacts()
         else:
             st.info("Add a project to start configuring attacks.")
 
@@ -392,6 +705,7 @@ with st.sidebar:
                         st.session_state.pop("processed_model_upload", None)
                         st.session_state.pop("model_upload_error", None)
                         st.session_state.pop("loaded_pretrained_model_info", None)
+                        clearEvaluationArtifacts()
                         st.rerun()
             else:
                 st.write(":red[No model selected.]")
@@ -431,6 +745,7 @@ with st.sidebar:
                         st.session_state.loadedModel = loadedPretrained["model"]
                         st.session_state.modelNormalization = loadedPretrained["normalization"]
                         st.session_state.pop("model_upload_error", None)
+                        clearEvaluationArtifacts()
                         st.toast(":green[Loaded pretrained CIFAR-10 ResNet-18 on CPU.]", icon="✅", duration=2)
                         st.rerun()
 
@@ -475,6 +790,7 @@ with st.sidebar:
                             st.session_state.pop("model_upload_error", None)
                             st.session_state["processed_model_upload"] = uploadFingerprint
                             st.session_state.pop("loaded_pretrained_model_info", None)
+                            clearEvaluationArtifacts()
                             st.toast(f":green[Selected {modelName} for this project!]", icon="👍", duration=2)
                             st.rerun()
                     elif st.session_state.get("model_upload_error"):
@@ -491,6 +807,30 @@ with st.sidebar:
             disabled=attacks_running,
         )  # Will let them select a predefined dataset to use for the attacks. (temporarily only cifar-10)
 
+        testSizeOption = st.radio(
+            "Test Size",
+            options=["Quick Test - 100 images", "Full Test - 10,000 images"],
+            index=0,
+            key="dataset_test_size",
+            disabled=attacks_running,
+        )
+
+        previousTestSizeOption = st.session_state.get("loadedTestSizeOption")
+        if previousTestSizeOption and previousTestSizeOption != testSizeOption:
+            clearEvaluationArtifacts()
+            loadedFullDataset = st.session_state.get("loadedFullDataset")
+            loadedFullDataLoader = st.session_state.get("loadedFullDataLoader")
+            if loadedFullDataset is not None and loadedFullDataLoader is not None:
+                selectedLoader, selectedIndices = createSelectedTestLoader(
+                    loadedFullDataset,
+                    loadedFullDataLoader,
+                    testSizeOption,
+                )
+                st.session_state.loadedDataLoader = selectedLoader
+                st.session_state.loadedDatasetIndices = selectedIndices
+                st.session_state.loadedDatasetCount = len(selectedIndices)
+                st.session_state.loadedTestSizeOption = testSizeOption
+
         if st.button("Load Dataset", key="load_dataset", use_container_width=True, disabled=attacks_running):
             if selectedDataset == "CIFAR-10":
                 datasetsRoot = os.path.join(
@@ -503,18 +843,29 @@ with st.sidebar:
                 except (FileNotFoundError, OSError, RuntimeError, ValueError) as error:
                     st.error(str(error))
                 else:
+                    selectedLoader, selectedIndices = createSelectedTestLoader(
+                        cifar10TestDataset,
+                        cifar10TestLoader,
+                        testSizeOption,
+                    )
                     st.session_state.loadedDatasetName = "CIFAR-10"
+                    st.session_state.loadedFullDataset = cifar10TestDataset
+                    st.session_state.loadedFullDataLoader = cifar10TestLoader
                     st.session_state.loadedDataset = cifar10TestDataset
-                    st.session_state.loadedDataLoader = cifar10TestLoader
-                    st.session_state.loadedDatasetCount = len(cifar10TestDataset)
+                    st.session_state.loadedDataLoader = selectedLoader
+                    st.session_state.loadedDatasetIndices = selectedIndices
+                    st.session_state.loadedDatasetCount = len(selectedIndices)
+                    st.session_state.loadedTestSizeOption = testSizeOption
                     st.session_state.loadedDatasetClasses = len(cifar10TestDataset.classes)
                     sampleImage, _ = cifar10TestDataset[0]
                     st.session_state.loadedDatasetImageShape = tuple(sampleImage.shape)
+                    clearEvaluationArtifacts()
                     st.toast(":green[CIFAR-10 loaded successfully.]", icon="✅", duration=2)
 
         if st.session_state.get("loadedDatasetName") == "CIFAR-10":
             imageCount = st.session_state.get("loadedDatasetCount", 0)
             classCount = st.session_state.get("loadedDatasetClasses", 0)
+            loadedTestSizeOption = st.session_state.get("loadedTestSizeOption", "Quick Test - 100 images")
             imageShape = st.session_state.get("loadedDatasetImageShape", (3, 32, 32))
             channels = imageShape[0] if len(imageShape) == 3 else 0
             height = imageShape[1] if len(imageShape) == 3 else 0
@@ -526,7 +877,8 @@ with st.sidebar:
                     [
                         "Dataset loaded successfully",
                         f"Dataset name: {st.session_state.get('loadedDatasetName')}",
-                        f"Number of test images: {imageCount}",
+                        f"Selected test size: {loadedTestSizeOption}",
+                        f"Number of images selected and loaded: {imageCount}",
                         f"Number of classes: {classCount}",
                         f"Image dimensions: {height} x {width} pixels, {colorMode}",
                     ]
@@ -591,6 +943,16 @@ with st.container():
                                 else:
                                     st.caption("No parameters configured")
 
+                            canReview, reviewData, reviewDisabledReason = getAttackReviewAvailability(attackInfo)
+                            if st.button(
+                                "Review Generated Images",
+                                key=f"review_{attackInfo['attackID']}",
+                                use_container_width=True,
+                                disabled=st.session_state.get("attacks_running", False) or not canReview,
+                                help=reviewDisabledReason if not canReview else None,
+                            ):
+                                reviewGeneratedImagesDialog(attackInfo, reviewData)
+
                             if st.button(
                                 ":red[Delete Attack]",
                                 key=f"delete_{attackInfo['attackID']}",
@@ -598,6 +960,7 @@ with st.container():
                                 disabled=st.session_state.get("attacks_running", False),
                             ):
                                 attackConfig.deleteAttack(attackInfo["attackID"])
+                                clearEvaluationArtifacts()
                                 st.rerun()
         else:
             st.text(f"You haven't added any attacks yet!") #For when there's nothing
