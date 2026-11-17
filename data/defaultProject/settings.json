@@ -3,25 +3,27 @@
     "attacks": [
         {
             "attackID": 0,
-            "attackLib": "Foolbox",
-            "attackName": "PGD",
-            "attackParams": {
-                "epsilon": 0.03,
-                "stepSize": 0.01,
-                "iterations": 5
-            },
-            "displayName": "ExampleAttack1"
-        },
-        {
-            "attackID": 1,
             "attackLib": "CleverHans",
             "attackName": "PGD",
             "attackParams": {
                 "epsilon": 0.03,
                 "stepSize": 0.01,
-                "iterations": 10
+                "iterations": 10,
+                "randomStart": true
             },
-            "displayName": "ExampleAttack2"
+            "displayName": "CleverHans PGD"
+        },
+        {
+            "attackID": 1,
+            "attackLib": "Foolbox",
+            "attackName": "PGD",
+            "attackParams": {
+                "epsilon": 0.03,
+                "stepSize": 0.01,
+                "iterations": 10,
+                "randomStart": true
+            },
+            "displayName": "Foolbox PGD"
         },
         {
             "attackID": 2,
@@ -30,9 +32,37 @@
             "attackParams": {
                 "epsilon": 0.03,
                 "stepSize": 0.01,
-                "iterations": 10
+                "iterations": 10,
+                "randomStart": true
             },
-            "displayName": "ExampleAttack3"
+            "displayName": "ART PGD"
+        },
+        {
+            "attackID": 3,
+            "attackLib": "CleverHans",
+            "attackName": "FGSM",
+            "attackParams": {
+                "epsilon": 0.03
+            },
+            "displayName": "CleverHans FGSM"
+        },
+        {
+            "attackID": 4,
+            "attackLib": "Foolbox",
+            "attackName": "FGSM",
+            "attackParams": {
+                "epsilon": 0.03
+            },
+            "displayName": "Foolbox FGSM"
+        },
+        {
+            "attackID": 5,
+            "attackLib": "ART",
+            "attackName": "FGSM",
+            "attackParams": {
+                "epsilon": 0.03
+            },
+            "displayName": "ART FGSM"
         }
     ]
 }
