@@ -46,6 +46,7 @@ def formatAttackParamLabel(paramName):
         "epsilon": "Epsilon",
         "stepSize": "Step Size",
         "iterations": "Iterations",
+        "randomStart": "Random Start",
     }
     if paramName in knownLabels:
         return knownLabels[paramName]
@@ -1059,12 +1060,18 @@ def addAttack():
             step=1,
             help="Number of PGD optimization steps."
         )
+        randomStart = st.toggle(
+            "Random Start",
+            value=True,
+            help="Start from a random point inside the epsilon ball. Turn off for deterministic results."
+        )
         if stepSize > epsilon:
             st.warning("Step Size is larger than Epsilon. Consider using a smaller Step Size.")
         attackParams.update({
             "epsilon": float(epsilon),
             "stepSize": float(stepSize),
             "iterations": int(iterations),
+            "randomStart": bool(randomStart),
         })
 
     if st.button("Submit") and library and attackName:

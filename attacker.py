@@ -87,6 +87,7 @@ def _runCleverHansAttack(model, images, labels, attack, device):
         epsilon = attackParams.get("epsilon", 0.03)
         stepSize = attackParams.get("stepSize", 0.01)
         iterations = attackParams.get("iterations", 40)
+        randomStart = bool(attackParams.get("randomStart", True))
         
         adversarialExamples = projected_gradient_descent(
             model_fn=model_fn,
@@ -98,7 +99,7 @@ def _runCleverHansAttack(model, images, labels, attack, device):
             norm=np.inf,
             clip_min=0.0,
             clip_max=1.0,
-            rand_init=True,
+            rand_init=randomStart,
         )
     else:
         raise ValueError(f"Unknown CleverHans attack: {attackName}")
@@ -119,13 +120,14 @@ def _runFoolboxAttack(model, images, labels, attack, normalization=None, device=
     elif attackName == "PGD":
         stepSize = attackParams.get("stepSize", 0.01)
         iterations = attackParams.get("iterations", 40)
+        randomStart = bool(attackParams.get("randomStart", True))
         linfPgdAttack = getattr(fb.attacks, "LinfProjectedGradientDescentAttack", None)
         if linfPgdAttack is None:
             linfPgdAttack = fb.attacks.LinfPGD
         fbAttack = linfPgdAttack(
             steps=iterations,
             abs_stepsize=stepSize,
-            random_start=True,
+            random_start=randomStart,
         )
         adversarialExamples, _, _ = fbAttack(fbModel, images, labels, epsilons=epsilon)
     else:
@@ -163,6 +165,7 @@ def _runArtAttack(model, images, labels, attack, normalization=None, device="cpu
         epsilon = attackParams.get("epsilon", 0.03)
         stepSize = attackParams.get("stepSize", 0.01)
         iterations = attackParams.get("iterations", 40)
+        randomStart = bool(attackParams.get("randomStart", True))
         artAttack = art.attacks.evasion.ProjectedGradientDescent(
             artModel,
             norm=np.inf,
@@ -170,7 +173,7 @@ def _runArtAttack(model, images, labels, attack, normalization=None, device="cpu
             eps_step=stepSize,
             max_iter=iterations,
             targeted=False,
-            num_random_init=1,
+            num_random_init=1 if randomStart else 0,
         )
         adversarialNumpy = artAttack.generate(imagesNumpy, y=labelsOneHot)
     else:
