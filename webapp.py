@@ -2,6 +2,7 @@ import hashlib
 import io
 import json
 import os
+import time
 import zipfile
 
 import streamlit as st
@@ -82,6 +83,7 @@ def getCurrentEvaluationContext():
         "model": attackConfig.config.get("model"),
         "datasetName": st.session_state.get("loadedDatasetName"),
         "testSizeOption": st.session_state.get("loadedTestSizeOption"),
+        "dataLoaderNumWorkers": st.session_state.get("loadedDatasetNumWorkers"),
         "datasetCount": st.session_state.get("loadedDatasetCount", 0),
         "datasetIndicesSignature": createDatasetIndicesSignature(datasetIndices),
     }
@@ -169,6 +171,11 @@ def runAttacksAndGenerateResults(status_placeholder):
     model = st.session_state.get("loadedModel")
     normalization = st.session_state.get("modelNormalization")
     device = "cuda" if torch.cuda.is_available() else "cpu"
+    useCudaTiming = device == "cuda" and torch.cuda.is_available()
+    buttonClickStartTime = st.session_state.pop("attackRunStartPerf", None)
+    if useCudaTiming:
+        torch.cuda.synchronize()
+    evaluationStartTime = time.perf_counter()
     
     if not attacks:
         st.toast("No attacks configured. Add attacks before running.", icon="⚠️")
@@ -177,7 +184,59 @@ def runAttacksAndGenerateResults(status_placeholder):
     clearEvaluationArtifacts()
     
     evaluationContext = getCurrentEvaluationContext()
-    results = {"cleanAccuracy": 0, "attacks": [], "evaluationContext": evaluationContext}
+    results = {
+        "cleanAccuracy": 0,
+        "attacks": [],
+        "evaluationContext": evaluationContext,
+        "attackTimings": {},
+    }
+    stageTimings = {
+        "cleanModelInferenceSeconds": 0.0,
+        "adversarialModelInferenceSeconds": 0.0,
+        "accuracyMetricCalculationSeconds": 0.0,
+        "imagePairRetentionProcessingSeconds": 0.0,
+        "batchPreparationSeconds": 0.0,
+        "dataLoaderFetchSeconds": 0.0,
+        "modelPreparationSeconds": 0.0,
+        "evaluationOrchestrationSeconds": 0.0,
+    }
+    internalStageKeys = [
+        "cleanModelInferenceSeconds",
+        "adversarialModelInferenceSeconds",
+        "accuracyMetricCalculationSeconds",
+        "imagePairRetentionProcessingSeconds",
+        "batchPreparationSeconds",
+        "dataLoaderFetchSeconds",
+        "modelPreparationSeconds",
+    ]
+    functionWallClockDiagnostics = {
+        "evaluateCleanAccuracy": {
+            "functionName": "evaluateCleanAccuracy",
+            "callCount": 0,
+            "totalFunctionSeconds": 0.0,
+            "internallyMeasuredSeconds": 0.0,
+        },
+        "evaluateAttackOutcome": {
+            "functionName": "evaluateAttackOutcome",
+            "callCount": 0,
+            "totalFunctionSeconds": 0.0,
+            "internallyMeasuredSeconds": 0.0,
+        },
+        "collectRetainedImagePairs": {
+            "functionName": "collectRetainedImagePairs",
+            "callCount": 0,
+            "totalFunctionSeconds": 0.0,
+            "internallyMeasuredSeconds": 0.0,
+        },
+    }
+
+    def snapshotInternalStageTimings():
+        return {key: float(stageTimings.get(key, 0.0)) for key in internalStageKeys}
+
+    def calculateInternalStageDeltaSeconds(beforeSnapshot, afterSnapshot):
+        return sum(float(afterSnapshot.get(key, 0.0)) - float(beforeSnapshot.get(key, 0.0)) for key in internalStageKeys)
+
+    totalAttackGenerationSeconds = 0.0
     retainedImageCollections = {
         "evaluationContext": evaluationContext,
         "byAttackID": {},
@@ -188,19 +247,79 @@ def runAttacksAndGenerateResults(status_placeholder):
         with status_placeholder.container():
             with st.status("Running attacks...", expanded=False) as status:
                 # Evaluate clean accuracy
+                orchestrationStart = time.perf_counter()
                 st.write("Evaluating clean accuracy...")
-                cleanAccuracy = attacker.evaluateCleanAccuracy(model, dataLoader, normalization, device)
+                stageTimings["evaluationOrchestrationSeconds"] += time.perf_counter() - orchestrationStart
+
+                cleanBeforeSnapshot = snapshotInternalStageTimings()
+                if useCudaTiming:
+                    torch.cuda.synchronize()
+                cleanFunctionStart = time.perf_counter()
+                cleanAccuracy = attacker.evaluateCleanAccuracy(
+                    model,
+                    dataLoader,
+                    normalization,
+                    device,
+                    timingCollector=stageTimings,
+                )
+                if useCudaTiming:
+                    torch.cuda.synchronize()
+                cleanFunctionElapsed = time.perf_counter() - cleanFunctionStart
+                cleanAfterSnapshot = snapshotInternalStageTimings()
+                cleanInternalDelta = calculateInternalStageDeltaSeconds(cleanBeforeSnapshot, cleanAfterSnapshot)
+                functionWallClockDiagnostics["evaluateCleanAccuracy"]["callCount"] += 1
+                functionWallClockDiagnostics["evaluateCleanAccuracy"]["totalFunctionSeconds"] += cleanFunctionElapsed
+                functionWallClockDiagnostics["evaluateCleanAccuracy"]["internallyMeasuredSeconds"] += cleanInternalDelta
+
+                orchestrationStart = time.perf_counter()
                 results["cleanAccuracy"] = cleanAccuracy
                 st.write(f"✓ Clean accuracy: {cleanAccuracy:.2%}")
+                stageTimings["evaluationOrchestrationSeconds"] += time.perf_counter() - orchestrationStart
                 
                 # Run each attack
                 for index, attack in enumerate(attacks):
+                    orchestrationStart = time.perf_counter()
                     attack_label = f"{attack['attackLib']} {attack['attackName']}"
                     st.write(f"Running {attack_label}...")
+                    timingKey = str(attack["attackID"])
+                    stageTimings["evaluationOrchestrationSeconds"] += time.perf_counter() - orchestrationStart
+
+                    if useCudaTiming:
+                        torch.cuda.synchronize()
+                    attackStartTime = time.perf_counter()
                     
                     try:
                         advExamples = attacker.runAttack(model, dataLoader, attack, normalization, device)
-                        outcome = attacker.evaluateAttackOutcome(model, dataLoader, advExamples, normalization, device)
+                        if useCudaTiming:
+                            torch.cuda.synchronize()
+                        elapsedSeconds = time.perf_counter() - attackStartTime
+                        totalAttackGenerationSeconds += elapsedSeconds
+
+                        outcomeBeforeSnapshot = snapshotInternalStageTimings()
+                        if useCudaTiming:
+                            torch.cuda.synchronize()
+                        outcomeFunctionStart = time.perf_counter()
+                        outcome = attacker.evaluateAttackOutcome(
+                            model,
+                            dataLoader,
+                            advExamples,
+                            normalization,
+                            device,
+                            timingCollector=stageTimings,
+                        )
+                        if useCudaTiming:
+                            torch.cuda.synchronize()
+                        outcomeFunctionElapsed = time.perf_counter() - outcomeFunctionStart
+                        outcomeAfterSnapshot = snapshotInternalStageTimings()
+                        outcomeInternalDelta = calculateInternalStageDeltaSeconds(outcomeBeforeSnapshot, outcomeAfterSnapshot)
+                        functionWallClockDiagnostics["evaluateAttackOutcome"]["callCount"] += 1
+                        functionWallClockDiagnostics["evaluateAttackOutcome"]["totalFunctionSeconds"] += outcomeFunctionElapsed
+                        functionWallClockDiagnostics["evaluateAttackOutcome"]["internallyMeasuredSeconds"] += outcomeInternalDelta
+
+                        retentionBeforeSnapshot = snapshotInternalStageTimings()
+                        if useCudaTiming:
+                            torch.cuda.synchronize()
+                        retentionFunctionStart = time.perf_counter()
                         retainedPairs = attacker.collectRetainedImagePairs(
                             model,
                             dataLoader,
@@ -209,14 +328,25 @@ def runAttacksAndGenerateResults(status_placeholder):
                             normalization,
                             device,
                             maxPairs=20,
+                            timingCollector=stageTimings,
                         )
+                        if useCudaTiming:
+                            torch.cuda.synchronize()
+                        retentionFunctionElapsed = time.perf_counter() - retentionFunctionStart
+                        retentionAfterSnapshot = snapshotInternalStageTimings()
+                        retentionInternalDelta = calculateInternalStageDeltaSeconds(retentionBeforeSnapshot, retentionAfterSnapshot)
+                        functionWallClockDiagnostics["collectRetainedImagePairs"]["callCount"] += 1
+                        functionWallClockDiagnostics["collectRetainedImagePairs"]["totalFunctionSeconds"] += retentionFunctionElapsed
+                        functionWallClockDiagnostics["collectRetainedImagePairs"]["internallyMeasuredSeconds"] += retentionInternalDelta
+
                         retainedImageCollections["byAttackID"][str(attack["attackID"])] = {
                             "attackID": attack["attackID"],
                             "attackSignature": createAttackSignature(attack),
                             "pairs": retainedPairs,
                             "retainedCount": len(retainedPairs),
                         }
-                        
+
+                        orchestrationStart = time.perf_counter()
                         results["attacks"].append({
                             "attackID": attack["attackID"],
                             "attackSignature": createAttackSignature(attack),
@@ -227,11 +357,124 @@ def runAttacksAndGenerateResults(status_placeholder):
                             "reviewableImagesAvailable": len(retainedPairs) > 0,
                             **outcome,
                         })
+                        results["attackTimings"][timingKey] = {
+                            "attackID": attack["attackID"],
+                            "attackLib": attack["attackLib"],
+                            "attackName": attack["attackName"],
+                            "displayName": attack.get("displayName"),
+                            "status": "completed",
+                            "executionTimeSeconds": elapsedSeconds,
+                        }
                         st.write(f"✓ {attack_label} complete")
+                        stageTimings["evaluationOrchestrationSeconds"] += time.perf_counter() - orchestrationStart
                     except Exception as error:
+                        if useCudaTiming:
+                            torch.cuda.synchronize()
+                        elapsedSeconds = time.perf_counter() - attackStartTime
+                        totalAttackGenerationSeconds += elapsedSeconds
+
+                        orchestrationStart = time.perf_counter()
+                        results["attackTimings"][timingKey] = {
+                            "attackID": attack["attackID"],
+                            "attackLib": attack["attackLib"],
+                            "attackName": attack["attackName"],
+                            "displayName": attack.get("displayName"),
+                            "status": "failed",
+                            "executionTimeSeconds": elapsedSeconds,
+                            "errorMessage": str(error),
+                        }
                         st.write(f"✗ {attack_label} failed: {str(error)}")
+                        stageTimings["evaluationOrchestrationSeconds"] += time.perf_counter() - orchestrationStart
                 
+                orchestrationStart = time.perf_counter()
                 status.update(label="Attacks complete!", state="complete")
+                stageTimings["evaluationOrchestrationSeconds"] += time.perf_counter() - orchestrationStart
+
+        if useCudaTiming:
+            torch.cuda.synchronize()
+        evaluationEndTime = time.perf_counter()
+        evaluationComputeSeconds = evaluationEndTime - evaluationStartTime
+
+        buttonToEvaluationLatencySeconds = None
+        totalButtonToCompletionSeconds = None
+        if isinstance(buttonClickStartTime, (int, float)):
+            buttonToEvaluationLatencySeconds = evaluationStartTime - buttonClickStartTime
+            totalButtonToCompletionSeconds = evaluationEndTime - buttonClickStartTime
+
+        otherEvaluationSeconds = evaluationComputeSeconds - totalAttackGenerationSeconds
+        detailedStageTimings = {
+            "attackGenerationSeconds": totalAttackGenerationSeconds,
+            "cleanModelInferenceSeconds": float(stageTimings.get("cleanModelInferenceSeconds", 0.0)),
+            "adversarialModelInferenceSeconds": float(stageTimings.get("adversarialModelInferenceSeconds", 0.0)),
+            "accuracyMetricCalculationSeconds": float(stageTimings.get("accuracyMetricCalculationSeconds", 0.0)),
+            "imagePairRetentionProcessingSeconds": float(stageTimings.get("imagePairRetentionProcessingSeconds", 0.0)),
+            "batchPreparationSeconds": float(stageTimings.get("batchPreparationSeconds", 0.0)),
+            "dataLoaderFetchSeconds": float(stageTimings.get("dataLoaderFetchSeconds", 0.0)),
+            "modelPreparationSeconds": float(stageTimings.get("modelPreparationSeconds", 0.0)),
+            "evaluationOrchestrationSeconds": float(stageTimings.get("evaluationOrchestrationSeconds", 0.0)),
+        }
+        accountedStageSeconds = sum(detailedStageTimings.values())
+        unaccountedEvaluationOverheadSeconds = evaluationComputeSeconds - accountedStageSeconds
+
+        timingBoundaryResidualSeconds = None
+        if (
+            isinstance(totalButtonToCompletionSeconds, (int, float))
+            and isinstance(buttonToEvaluationLatencySeconds, (int, float))
+        ):
+            timingBoundaryResidualSeconds = totalButtonToCompletionSeconds - (
+                buttonToEvaluationLatencySeconds + evaluationComputeSeconds
+            )
+
+        stageAccountingResidualSeconds = evaluationComputeSeconds - (
+            accountedStageSeconds + unaccountedEvaluationOverheadSeconds
+        )
+
+        functionDiagnosticRows = []
+        for functionKey in [
+            "evaluateCleanAccuracy",
+            "evaluateAttackOutcome",
+            "collectRetainedImagePairs",
+        ]:
+            info = functionWallClockDiagnostics.get(functionKey, {})
+            totalFunctionSeconds = float(info.get("totalFunctionSeconds", 0.0))
+            internallyMeasuredSeconds = float(info.get("internallyMeasuredSeconds", 0.0))
+            functionDiagnosticRows.append(
+                {
+                    "functionName": info.get("functionName", functionKey),
+                    "dataLoaderPassCount": int(info.get("callCount", 0)),
+                    "totalFunctionSeconds": totalFunctionSeconds,
+                    "internallyMeasuredSeconds": internallyMeasuredSeconds,
+                    "unmeasuredInternalSeconds": totalFunctionSeconds - internallyMeasuredSeconds,
+                }
+            )
+
+        functionTotalsCombinedSeconds = sum(row["totalFunctionSeconds"] for row in functionDiagnosticRows)
+        outsideAttackAndHelperFunctionsSeconds = (
+            evaluationComputeSeconds - (totalAttackGenerationSeconds + functionTotalsCombinedSeconds)
+        )
+
+        results["timingSummary"] = {
+            "buttonToEvaluationLatencySeconds": buttonToEvaluationLatencySeconds,
+            "evaluationComputeSeconds": evaluationComputeSeconds,
+            "totalButtonToCompletionSeconds": totalButtonToCompletionSeconds,
+            "totalEvaluationSeconds": totalButtonToCompletionSeconds,
+            "dataLoaderNumWorkers": int(getattr(dataLoader, "num_workers", st.session_state.get("loadedDatasetNumWorkers", 0) or 0)),
+            "attackGenerationSeconds": totalAttackGenerationSeconds,
+            "otherEvaluationSeconds": otherEvaluationSeconds,
+            "detailedStageTimings": detailedStageTimings,
+            "accountedStageSeconds": accountedStageSeconds,
+            "unaccountedEvaluationOverheadSeconds": unaccountedEvaluationOverheadSeconds,
+            "timingBoundaryResidualSeconds": timingBoundaryResidualSeconds,
+            "stageAccountingResidualSeconds": stageAccountingResidualSeconds,
+            "functionWallClockDiagnostics": functionDiagnosticRows,
+            "outsideAttackAndHelperFunctionsSeconds": outsideAttackAndHelperFunctionsSeconds,
+            "completedAttackCount": sum(
+                1 for info in results["attackTimings"].values() if info.get("status") == "completed"
+            ),
+            "failedAttackCount": sum(
+                1 for info in results["attackTimings"].values() if info.get("status") == "failed"
+            ),
+        }
         
         st.session_state.attackResults = results
         st.session_state.retainedAttackImages = retainedImageCollections
@@ -338,6 +581,173 @@ def displayResults(results):
         yaxis=dict(title="Accuracy", range=[0, 1.1], tickformat=".0%"),
     )
     st.plotly_chart(fig, use_container_width=True)
+
+
+def displayAttackExecutionTimes(results):
+    timingEntries = results.get("attackTimings", {}) if isinstance(results, dict) else {}
+    timingSummary = results.get("timingSummary", {}) if isinstance(results, dict) else {}
+    if not isinstance(timingEntries, dict) or not timingEntries:
+        return
+
+    st.subheader("Attack Execution Time")
+    if isinstance(timingSummary, dict) and timingSummary:
+        buttonToEvaluationLatencySeconds = timingSummary.get("buttonToEvaluationLatencySeconds")
+        evaluationComputeSeconds = timingSummary.get("evaluationComputeSeconds")
+        totalButtonToCompletionSeconds = timingSummary.get("totalButtonToCompletionSeconds")
+        dataLoaderNumWorkers = timingSummary.get("dataLoaderNumWorkers")
+
+        if not isinstance(evaluationComputeSeconds, (int, float)):
+            evaluationComputeSeconds = timingSummary.get("totalEvaluationSeconds")
+        if not isinstance(totalButtonToCompletionSeconds, (int, float)):
+            totalButtonToCompletionSeconds = timingSummary.get("totalEvaluationSeconds")
+
+        attackGenerationSeconds = timingSummary.get("attackGenerationSeconds")
+        otherEvaluationSeconds = timingSummary.get("otherEvaluationSeconds")
+        detailedStageTimings = timingSummary.get("detailedStageTimings", {})
+        unaccountedEvaluationOverheadSeconds = timingSummary.get("unaccountedEvaluationOverheadSeconds")
+        timingBoundaryResidualSeconds = timingSummary.get("timingBoundaryResidualSeconds")
+        stageAccountingResidualSeconds = timingSummary.get("stageAccountingResidualSeconds")
+        functionWallClockDiagnostics = timingSummary.get("functionWallClockDiagnostics", [])
+        outsideAttackAndHelperFunctionsSeconds = timingSummary.get("outsideAttackAndHelperFunctionsSeconds")
+
+        if isinstance(totalButtonToCompletionSeconds, (int, float)):
+            st.markdown(f"**Total Button-to-Completion Time:** {totalButtonToCompletionSeconds:.2f} seconds")
+        else:
+            st.markdown("**Total Button-to-Completion Time:** N/A (button timestamp unavailable)")
+
+        if isinstance(buttonToEvaluationLatencySeconds, (int, float)):
+            st.markdown(f"**Button-to-Evaluation Latency:** {buttonToEvaluationLatencySeconds:.2f} seconds")
+        else:
+            st.markdown("**Button-to-Evaluation Latency:** N/A (button timestamp unavailable)")
+
+        if isinstance(evaluationComputeSeconds, (int, float)):
+            st.markdown(f"**Evaluation Compute Time:** {evaluationComputeSeconds:.2f} seconds")
+
+        if isinstance(dataLoaderNumWorkers, int):
+            st.markdown(f"**DataLoader Workers Used:** {dataLoaderNumWorkers}")
+
+        if isinstance(attackGenerationSeconds, (int, float)):
+            st.markdown(f"**Total Attack Generation Time:** {attackGenerationSeconds:.2f} seconds")
+        if isinstance(otherEvaluationSeconds, (int, float)):
+            st.markdown(f"**Other Evaluation Processing Time:** {otherEvaluationSeconds:.2f} seconds")
+
+        if isinstance(timingBoundaryResidualSeconds, (int, float)):
+            st.caption(
+                "Timing boundary check delta "
+                f"(Button-to-Evaluation Latency + Evaluation Compute Time - Total Button-to-Completion Time): "
+                f"{(-timingBoundaryResidualSeconds):.6f} seconds"
+            )
+        if isinstance(stageAccountingResidualSeconds, (int, float)):
+            st.caption(
+                "Stage accounting check delta "
+                f"(Detailed Stages + Unaccounted Evaluation Overhead - Evaluation Compute Time): "
+                f"{(-stageAccountingResidualSeconds):.6f} seconds"
+            )
+
+        if isinstance(evaluationComputeSeconds, (int, float)) and evaluationComputeSeconds > 0 and isinstance(detailedStageTimings, dict):
+            stageRows = [
+                {
+                    "Processing stage": "Attack Generation",
+                    "Duration (seconds)": detailedStageTimings.get("attackGenerationSeconds", 0.0),
+                },
+                {
+                    "Processing stage": "Clean Model Inference / Baseline Predictions",
+                    "Duration (seconds)": detailedStageTimings.get("cleanModelInferenceSeconds", 0.0),
+                },
+                {
+                    "Processing stage": "Adversarial Model Inference",
+                    "Duration (seconds)": detailedStageTimings.get("adversarialModelInferenceSeconds", 0.0),
+                },
+                {
+                    "Processing stage": "Accuracy and Metric Calculations",
+                    "Duration (seconds)": detailedStageTimings.get("accuracyMetricCalculationSeconds", 0.0),
+                },
+                {
+                    "Processing stage": "Image Pair Retention / Processing",
+                    "Duration (seconds)": detailedStageTimings.get("imagePairRetentionProcessingSeconds", 0.0),
+                },
+                {
+                    "Processing stage": "Batch Preparation / Tensor Transfers",
+                    "Duration (seconds)": detailedStageTimings.get("batchPreparationSeconds", 0.0),
+                },
+                {
+                    "Processing stage": "DataLoader Batch Fetch / Iteration Wait",
+                    "Duration (seconds)": detailedStageTimings.get("dataLoaderFetchSeconds", 0.0),
+                },
+                {
+                    "Processing stage": "Model Preparation / Wrapping",
+                    "Duration (seconds)": detailedStageTimings.get("modelPreparationSeconds", 0.0),
+                },
+                {
+                    "Processing stage": "Evaluation Orchestration / Result Assembly",
+                    "Duration (seconds)": detailedStageTimings.get("evaluationOrchestrationSeconds", 0.0),
+                },
+                {
+                    "Processing stage": "Unaccounted Evaluation Overhead",
+                    "Duration (seconds)": float(unaccountedEvaluationOverheadSeconds or 0.0),
+                },
+            ]
+
+            tableRows = []
+            for row in stageRows:
+                durationValue = float(row["Duration (seconds)"])
+                percentOfTotal = (durationValue / evaluationComputeSeconds) * 100.0
+                tableRows.append(
+                    {
+                        "Processing stage": row["Processing stage"],
+                        "Duration in seconds": f"{durationValue:.2f}",
+                        "Percentage of evaluation compute time": f"{percentOfTotal:.2f}%",
+                    }
+                )
+
+            st.table(tableRows)
+
+            if isinstance(functionWallClockDiagnostics, list) and functionWallClockDiagnostics:
+                diagnosticRows = []
+                for row in functionWallClockDiagnostics:
+                    functionName = str(row.get("functionName", ""))
+                    totalFunctionSeconds = float(row.get("totalFunctionSeconds", 0.0))
+                    internallyMeasuredSeconds = float(row.get("internallyMeasuredSeconds", 0.0))
+                    unmeasuredInternalSeconds = float(row.get("unmeasuredInternalSeconds", 0.0))
+                    dataLoaderPassCount = int(row.get("dataLoaderPassCount", 0))
+                    diagnosticRows.append(
+                        {
+                            "Function name": functionName,
+                            "DataLoader passes": dataLoaderPassCount,
+                            "Total function duration (s)": f"{totalFunctionSeconds:.2f}",
+                            "Internally measured time (s)": f"{internallyMeasuredSeconds:.2f}",
+                            "Unmeasured internal time (s)": f"{unmeasuredInternalSeconds:.2f}",
+                        }
+                    )
+
+                st.markdown("**Whole-Function Diagnostics**")
+                st.table(diagnosticRows)
+
+            if isinstance(outsideAttackAndHelperFunctionsSeconds, (int, float)):
+                st.markdown(
+                    "**Remaining Time Outside Attack Generation and Helper Functions:** "
+                    f"{outsideAttackAndHelperFunctionsSeconds:.2f} seconds"
+                )
+
+    timingRows = []
+    for timingInfo in timingEntries.values():
+        displayName = timingInfo.get("displayName") or f"{timingInfo.get('attackLib', '')} {timingInfo.get('attackName', '')}"
+        status = timingInfo.get("status", "unknown")
+        elapsedSeconds = timingInfo.get("executionTimeSeconds")
+        durationText = f"{elapsedSeconds:.2f} seconds" if isinstance(elapsedSeconds, (int, float)) else "N/A"
+        if status != "completed":
+            durationText = f"Failed ({durationText})"
+
+        timingRows.append(
+            {
+                "Attack": displayName,
+                "Library": timingInfo.get("attackLib", ""),
+                "Duration": durationText,
+            }
+        )
+
+    for row in timingRows:
+        st.markdown(f"- **{row['Attack']}** ({row['Library']}): Attack Generation Time: {row['Duration']}")
 
 
 @st.dialog("Add a new project")
@@ -801,11 +1211,24 @@ with st.sidebar:
     st.divider()
     st.subheader("Dataset Selection")
     with st.container(border=True):
+        if "dataset_num_workers_option" not in st.session_state:
+            st.session_state.dataset_num_workers_option = int(st.session_state.get("loadedDatasetNumWorkers", 8))
+
         selectedDataset = st.selectbox(
             "Select Dataset",
             options=["CIFAR-10"],
             disabled=attacks_running,
         )  # Will let them select a predefined dataset to use for the attacks. (temporarily only cifar-10)
+
+        selectedNumWorkers = int(
+            st.selectbox(
+                "Developer: DataLoader workers",
+                options=[8, 0],
+                key="dataset_num_workers_option",
+                disabled=attacks_running,
+                help="Temporary test control for worker-count experiments.",
+            )
+        )
 
         testSizeOption = st.radio(
             "Test Size",
@@ -816,20 +1239,41 @@ with st.sidebar:
         )
 
         previousTestSizeOption = st.session_state.get("loadedTestSizeOption")
-        if previousTestSizeOption and previousTestSizeOption != testSizeOption:
+        loadedNumWorkers = st.session_state.get("loadedDatasetNumWorkers")
+        testSizeChanged = bool(previousTestSizeOption and previousTestSizeOption != testSizeOption)
+        workerCountChanged = loadedNumWorkers is not None and int(loadedNumWorkers) != selectedNumWorkers
+
+        if testSizeChanged or workerCountChanged:
             clearEvaluationArtifacts()
             loadedFullDataset = st.session_state.get("loadedFullDataset")
             loadedFullDataLoader = st.session_state.get("loadedFullDataLoader")
             if loadedFullDataset is not None and loadedFullDataLoader is not None:
+                fullLoaderForSelection = loadedFullDataLoader
+                if workerCountChanged:
+                    fullLoaderForSelection = DataLoader(
+                        loadedFullDataset,
+                        batch_size=loadedFullDataLoader.batch_size,
+                        num_workers=selectedNumWorkers,
+                        shuffle=False,
+                    )
+                    st.session_state.loadedFullDataLoader = fullLoaderForSelection
+
                 selectedLoader, selectedIndices = createSelectedTestLoader(
                     loadedFullDataset,
-                    loadedFullDataLoader,
+                    fullLoaderForSelection,
                     testSizeOption,
                 )
                 st.session_state.loadedDataLoader = selectedLoader
                 st.session_state.loadedDatasetIndices = selectedIndices
                 st.session_state.loadedDatasetCount = len(selectedIndices)
                 st.session_state.loadedTestSizeOption = testSizeOption
+                st.session_state.loadedDatasetNumWorkers = int(fullLoaderForSelection.num_workers)
+                if workerCountChanged:
+                    st.toast(
+                        f":green[Rebuilt DataLoader with {selectedNumWorkers} workers using cached CIFAR-10 data.]",
+                        icon="✅",
+                        duration=2,
+                    )
 
         if st.button("Load Dataset", key="load_dataset", use_container_width=True, disabled=attacks_running):
             if selectedDataset == "CIFAR-10":
@@ -839,7 +1283,10 @@ with st.sidebar:
                     "datasets",
                 )
                 try:
-                    cifar10TestDataset, cifar10TestLoader = datasetUtils.loadCifar10TestLoader(datasetsRoot)
+                    cifar10TestDataset, cifar10TestLoader = datasetUtils.loadCifar10TestLoader(
+                        datasetsRoot,
+                        numWorkers=selectedNumWorkers,
+                    )
                 except (FileNotFoundError, OSError, RuntimeError, ValueError) as error:
                     st.error(str(error))
                 else:
@@ -856,6 +1303,7 @@ with st.sidebar:
                     st.session_state.loadedDatasetIndices = selectedIndices
                     st.session_state.loadedDatasetCount = len(selectedIndices)
                     st.session_state.loadedTestSizeOption = testSizeOption
+                    st.session_state.loadedDatasetNumWorkers = int(cifar10TestLoader.num_workers)
                     st.session_state.loadedDatasetClasses = len(cifar10TestDataset.classes)
                     sampleImage, _ = cifar10TestDataset[0]
                     st.session_state.loadedDatasetImageShape = tuple(sampleImage.shape)
@@ -866,6 +1314,7 @@ with st.sidebar:
             imageCount = st.session_state.get("loadedDatasetCount", 0)
             classCount = st.session_state.get("loadedDatasetClasses", 0)
             loadedTestSizeOption = st.session_state.get("loadedTestSizeOption", "Quick Test - 100 images")
+            loadedNumWorkers = st.session_state.get("loadedDatasetNumWorkers", 8)
             imageShape = st.session_state.get("loadedDatasetImageShape", (3, 32, 32))
             channels = imageShape[0] if len(imageShape) == 3 else 0
             height = imageShape[1] if len(imageShape) == 3 else 0
@@ -878,6 +1327,7 @@ with st.sidebar:
                         "Dataset loaded successfully",
                         f"Dataset name: {st.session_state.get('loadedDatasetName')}",
                         f"Selected test size: {loadedTestSizeOption}",
+                        f"DataLoader workers: {loadedNumWorkers}",
                         f"Number of images selected and loaded: {imageCount}",
                         f"Number of classes: {classCount}",
                         f"Image dimensions: {height} x {width} pixels, {colorMode}",
@@ -907,6 +1357,9 @@ with col2:
         elif not attackConfig.isSaved():
             st.toast(":red[Save your configuration first by clicking 'Save Project'.]", icon="⚠️")
         else:
+            if torch.cuda.is_available():
+                torch.cuda.synchronize()
+            st.session_state.attackRunStartPerf = time.perf_counter()
             st.session_state.attacks_running = True
             st.rerun()
 
@@ -943,6 +1396,16 @@ with st.container():
                                 else:
                                     st.caption("No parameters configured")
 
+                                timingEntries = st.session_state.get("attackResults", {}).get("attackTimings", {})
+                                timingInfo = timingEntries.get(str(attackInfo.get("attackID"))) if isinstance(timingEntries, dict) else None
+                                if isinstance(timingInfo, dict):
+                                    timingStatus = timingInfo.get("status")
+                                    elapsedSeconds = timingInfo.get("executionTimeSeconds")
+                                    if timingStatus == "completed" and isinstance(elapsedSeconds, (int, float)):
+                                        st.caption(f"Execution Time: {elapsedSeconds:.2f} seconds")
+                                    elif timingStatus == "failed":
+                                        st.caption("Execution Time: Attack failed")
+
                             canReview, reviewData, reviewDisabledReason = getAttackReviewAvailability(attackInfo)
                             if st.button(
                                 "Review Generated Images",
@@ -975,3 +1438,4 @@ with st.container():
     
     if results:
         displayResults(results)
+        displayAttackExecutionTimes(results)

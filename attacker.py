@@ -1,5 +1,6 @@
 import torch
 import numpy as np
+import time
 
 import art.attacks.evasion
 from art.estimators.classification import PyTorchClassifier
@@ -24,6 +25,16 @@ def _prepareModel(model, normalization, device):
     if normalization:
         model = modelUtils._NormalizedModel(model, normalization["mean"], normalization["std"])
     return model.to(device).eval()
+
+
+def _syncIfCuda(device):
+    if device == "cuda" and torch.cuda.is_available():
+        torch.cuda.synchronize()
+
+
+def _addTiming(timingCollector, key, duration):
+    if isinstance(timingCollector, dict):
+        timingCollector[key] = float(timingCollector.get(key, 0.0)) + float(duration)
 
 
 def runAttack(model, dataLoader, attack, normalization=None, device="cpu"):
@@ -66,6 +77,7 @@ def _runCleverHansAttack(model, images, labels, attack, device):
         adversarialExamples = fast_gradient_method(
             model_fn=model_fn,
             x=images,
+            y=labels,
             eps=epsilon,
             norm=np.inf,
             clip_min=0.0,
@@ -79,6 +91,7 @@ def _runCleverHansAttack(model, images, labels, attack, device):
         adversarialExamples = projected_gradient_descent(
             model_fn=model_fn,
             x=images,
+            y=labels,
             eps=epsilon,
             eps_iter=stepSize,
             nb_iter=iterations,
@@ -104,8 +117,16 @@ def _runFoolboxAttack(model, images, labels, attack, normalization=None, device=
         fbAttack = fb.attacks.FGSM()
         adversarialExamples, _, _ = fbAttack(fbModel, images, labels, epsilons=epsilon)
     elif attackName == "PGD":
+        stepSize = attackParams.get("stepSize", 0.01)
         iterations = attackParams.get("iterations", 40)
-        fbAttack = fb.attacks.PGD(steps=iterations, random_start=True)
+        linfPgdAttack = getattr(fb.attacks, "LinfProjectedGradientDescentAttack", None)
+        if linfPgdAttack is None:
+            linfPgdAttack = fb.attacks.LinfPGD
+        fbAttack = linfPgdAttack(
+            steps=iterations,
+            abs_stepsize=stepSize,
+            random_start=True,
+        )
         adversarialExamples, _, _ = fbAttack(fbModel, images, labels, epsilons=epsilon)
     else:
         raise ValueError(f"Unknown Foolbox attack: {attackName}")
@@ -118,10 +139,11 @@ def _runArtAttack(model, images, labels, attack, normalization=None, device="cpu
     attackParams = attack.get("attackParams", {})
     
     imagesNumpy = tensorToNumpy(images)
-    labelsNumpy = tensorToNumpy(labels)
+    labelsNumpy = tensorToNumpy(labels).astype(np.int64, copy=False)
     
     inputShape = tuple(images.shape[1:])
     nbClasses = 10
+    labelsOneHot = np.eye(nbClasses, dtype=np.float32)[labelsNumpy]
     
     artModel = PyTorchClassifier(
         model=model,
@@ -129,24 +151,28 @@ def _runArtAttack(model, images, labels, attack, normalization=None, device="cpu
         optimizer=None,
         input_shape=inputShape,
         nb_classes=nbClasses,
+        clip_values=(0.0, 1.0),
         device_type="gpu" if device == "cuda" else "cpu",
     )
     
     if attackName == "FGSM":
         epsilon = attackParams.get("epsilon", 0.03)
         artAttack = art.attacks.evasion.FastGradientMethod(artModel, eps=epsilon)
-        adversarialNumpy = artAttack.generate(imagesNumpy)
+        adversarialNumpy = artAttack.generate(imagesNumpy, y=labelsOneHot)
     elif attackName == "PGD":
         epsilon = attackParams.get("epsilon", 0.03)
         stepSize = attackParams.get("stepSize", 0.01)
         iterations = attackParams.get("iterations", 40)
         artAttack = art.attacks.evasion.ProjectedGradientDescent(
             artModel,
+            norm=np.inf,
             eps=epsilon,
             eps_step=stepSize,
             max_iter=iterations,
+            targeted=False,
+            num_random_init=1,
         )
-        adversarialNumpy = artAttack.generate(imagesNumpy)
+        adversarialNumpy = artAttack.generate(imagesNumpy, y=labelsOneHot)
     else:
         raise ValueError(f"Unknown ART attack: {attackName}")
     
@@ -154,20 +180,49 @@ def _runArtAttack(model, images, labels, attack, normalization=None, device="cpu
     return adversarialExamples
 
 
-def evaluateCleanAccuracy(model, dataLoader, normalization=None, device="cpu"):
+def evaluateCleanAccuracy(model, dataLoader, normalization=None, device="cpu", timingCollector=None):
+    _syncIfCuda(device)
+    modelPreparationStart = time.perf_counter()
     model = _prepareModel(model, normalization, device)
+    _syncIfCuda(device)
+    _addTiming(timingCollector, "modelPreparationSeconds", time.perf_counter() - modelPreparationStart)
     correct = 0
     total = 0
+    dataIterator = iter(dataLoader)
     
     with torch.no_grad():
-        for images, labels in dataLoader:
+        while True:
+            fetchStart = time.perf_counter()
+            try:
+                images, labels = next(dataIterator)
+            except StopIteration:
+                break
+            _addTiming(timingCollector, "dataLoaderFetchSeconds", time.perf_counter() - fetchStart)
+
+            batchPrepStart = time.perf_counter()
             images = images.to(device)
             labels = labels.to(device)
+            _addTiming(timingCollector, "batchPreparationSeconds", time.perf_counter() - batchPrepStart)
             
+            _syncIfCuda(device)
+            cleanInferenceStart = time.perf_counter()
             outputs = model(images)
             predicted = outputs.argmax(dim=1)
+            _syncIfCuda(device)
+            _addTiming(
+                timingCollector,
+                "cleanModelInferenceSeconds",
+                time.perf_counter() - cleanInferenceStart,
+            )
+
+            metricCalcStart = time.perf_counter()
             correct += (predicted == labels).sum().item()
             total += labels.size(0)
+            _addTiming(
+                timingCollector,
+                "accuracyMetricCalculationSeconds",
+                time.perf_counter() - metricCalcStart,
+            )
     
     return correct / total if total > 0 else 0.0
 
@@ -194,35 +249,80 @@ def evaluateRobustness(model, dataLoader, adversarialExamples, normalization=Non
     return correct / total if total > 0 else 0.0
 
 
-def evaluateAttackOutcome(model, dataLoader, adversarialExamples, normalization=None, device="cpu"):
+def evaluateAttackOutcome(model, dataLoader, adversarialExamples, normalization=None, device="cpu", timingCollector=None):
     """
     Compare clean and adversarial predictions sample by sample.
 
     The attack success rate is the share of originally correct samples that
     the attack caused the model to misclassify, so it always lies in [0, 1].
     """
+    _syncIfCuda(device)
+    modelPreparationStart = time.perf_counter()
     model = _prepareModel(model, normalization, device)
+    _syncIfCuda(device)
+    _addTiming(timingCollector, "modelPreparationSeconds", time.perf_counter() - modelPreparationStart)
     total = 0
     cleanCorrect = 0
     advCorrect = 0
     flipped = 0
     index = 0
+    dataIterator = iter(dataLoader)
 
     with torch.no_grad():
-        for images, labels in dataLoader:
+        while True:
+            fetchStart = time.perf_counter()
+            try:
+                images, labels = next(dataIterator)
+            except StopIteration:
+                break
+            _addTiming(timingCollector, "dataLoaderFetchSeconds", time.perf_counter() - fetchStart)
+
+            batchPrepStart = time.perf_counter()
             batchSize = labels.size(0)
             if index + batchSize > len(adversarialExamples):
+                _addTiming(timingCollector, "batchPreparationSeconds", time.perf_counter() - batchPrepStart)
                 break
 
             labels = labels.to(device)
-            cleanRight = model(images.to(device)).argmax(dim=1) == labels
-            advRight = model(adversarialExamples[index:index + batchSize].to(device)).argmax(dim=1) == labels
+
+            imagesDevice = images.to(device)
+            adversarialBatch = adversarialExamples[index:index + batchSize].to(device)
+            _addTiming(timingCollector, "batchPreparationSeconds", time.perf_counter() - batchPrepStart)
+
+            _syncIfCuda(device)
+            cleanInferenceStart = time.perf_counter()
+            cleanPredicted = model(imagesDevice).argmax(dim=1)
+            _syncIfCuda(device)
+            _addTiming(
+                timingCollector,
+                "cleanModelInferenceSeconds",
+                time.perf_counter() - cleanInferenceStart,
+            )
+
+            _syncIfCuda(device)
+            adversarialInferenceStart = time.perf_counter()
+            adversarialPredicted = model(adversarialBatch).argmax(dim=1)
+            _syncIfCuda(device)
+            _addTiming(
+                timingCollector,
+                "adversarialModelInferenceSeconds",
+                time.perf_counter() - adversarialInferenceStart,
+            )
+
+            metricCalcStart = time.perf_counter()
+            cleanRight = cleanPredicted == labels
+            advRight = adversarialPredicted == labels
 
             total += batchSize
             cleanCorrect += cleanRight.sum().item()
             advCorrect += advRight.sum().item()
             flipped += (cleanRight & ~advRight).sum().item()
             index += batchSize
+            _addTiming(
+                timingCollector,
+                "accuracyMetricCalculationSeconds",
+                time.perf_counter() - metricCalcStart,
+            )
 
     return {
         "total": total,
@@ -242,6 +342,7 @@ def collectRetainedImagePairs(
     normalization=None,
     device="cpu",
     maxPairs=20,
+    timingCollector=None,
 ):
     """
     Retain up to maxPairs image pairs in evaluation order.
@@ -253,28 +354,61 @@ def collectRetainedImagePairs(
     if maxPairs <= 0:
         return []
 
+    _syncIfCuda(device)
+    modelPreparationStart = time.perf_counter()
     model = _prepareModel(model, normalization, device)
+    _syncIfCuda(device)
+    _addTiming(timingCollector, "modelPreparationSeconds", time.perf_counter() - modelPreparationStart)
 
     successfulPairs = []
     fallbackPairs = []
     index = 0
+    dataIterator = iter(dataLoader)
 
     if datasetIndices is None:
         datasetIndices = []
 
     with torch.no_grad():
-        for images, labels in dataLoader:
+        while True:
+            fetchStart = time.perf_counter()
+            try:
+                images, labels = next(dataIterator)
+            except StopIteration:
+                break
+            _addTiming(timingCollector, "dataLoaderFetchSeconds", time.perf_counter() - fetchStart)
+
+            batchPrepStart = time.perf_counter()
             batchSize = labels.size(0)
             if index + batchSize > len(adversarialExamples):
+                _addTiming(timingCollector, "batchPreparationSeconds", time.perf_counter() - batchPrepStart)
                 break
 
             imagesDevice = images.to(device)
             labelsDevice = labels.to(device)
             advBatch = adversarialExamples[index:index + batchSize].to(device)
+            _addTiming(timingCollector, "batchPreparationSeconds", time.perf_counter() - batchPrepStart)
 
+            _syncIfCuda(device)
+            cleanInferenceStart = time.perf_counter()
             cleanPredictions = model(imagesDevice).argmax(dim=1)
-            adversarialPredictions = model(advBatch).argmax(dim=1)
+            _syncIfCuda(device)
+            _addTiming(
+                timingCollector,
+                "cleanModelInferenceSeconds",
+                time.perf_counter() - cleanInferenceStart,
+            )
 
+            _syncIfCuda(device)
+            adversarialInferenceStart = time.perf_counter()
+            adversarialPredictions = model(advBatch).argmax(dim=1)
+            _syncIfCuda(device)
+            _addTiming(
+                timingCollector,
+                "adversarialModelInferenceSeconds",
+                time.perf_counter() - adversarialInferenceStart,
+            )
+
+            retentionProcessingStart = time.perf_counter()
             for sampleOffset in range(batchSize):
                 sampleIndex = index + sampleOffset
                 datasetIndex = (
@@ -305,6 +439,11 @@ def collectRetainedImagePairs(
                     successfulPairs.append(pairRecord)
                 else:
                     fallbackPairs.append(pairRecord)
+            _addTiming(
+                timingCollector,
+                "imagePairRetentionProcessingSeconds",
+                time.perf_counter() - retentionProcessingStart,
+            )
 
             index += batchSize
 

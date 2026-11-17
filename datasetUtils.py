@@ -7,7 +7,7 @@ from torchvision.datasets import CIFAR10
 
 
 @st.cache_resource(show_spinner=False)
-def loadCifar10TestLoader(datasetsRoot, batchSize=64, numWorkers=0):
+def loadCifar10TestLoader(datasetsRoot, batchSize=64, numWorkers=8):
     if not isinstance(datasetsRoot, str) or not datasetsRoot.strip():
         raise ValueError("A valid datasets directory path is required")
 
@@ -36,11 +36,14 @@ def loadCifar10TestLoader(datasetsRoot, batchSize=64, numWorkers=0):
     if len(cifar10TestDataset) == 0:
         raise ValueError("CIFAR-10 test dataset loaded but contains no images")
 
+    if not isinstance(numWorkers, int) or numWorkers < 0:
+        raise ValueError("numWorkers must be a non-negative integer")
+
     try:
         cifar10TestLoader = DataLoader(
             cifar10TestDataset,
             batch_size=batchSize,
-            num_workers=8, # I was at only 800mb ram but 50% cpu usage, so I upped the amount of workers
+            num_workers=numWorkers,
             shuffle=False,
         )
     except Exception as error:
