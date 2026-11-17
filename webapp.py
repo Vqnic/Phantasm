@@ -502,7 +502,7 @@ def buildDonutFigure(results):
         (a.get("displayName", f"{a['attackLib']}<br>{a['attackName']}"), a["advCorrect"], a["total"]) for a in attacks
     ]
 
-    donut_width = 0.18
+    donut_width = 0.1
     gap = 0.005
     fig = go.Figure()
     annotations = []
@@ -579,8 +579,29 @@ def displayResults(results):
     fig.update_layout(
         title="Accuracy Across Attacks",
         yaxis=dict(title="Accuracy", range=[0, 1.1], tickformat=".0%"),
+        xaxis=dict(title="Attack")
     )
     st.plotly_chart(fig, use_container_width=True)
+
+    # Second graph: successful adversarial samples (originally correct, now misclassified) per attack
+    successCounts = [a["flipped"] for a in attacks]
+    attackColors = bar_colors[1:]
+
+    countFig = go.Figure(
+        go.Bar(
+            x=attackLabels,
+            y=successCounts,
+            marker_color=attackColors,
+            text=[str(count) for count in successCounts],
+            textposition="outside",
+        )
+    )
+    countFig.update_layout(
+        title="Successful Adversarial Samples Across Attacks",
+        yaxis=dict(title="Successful Samples", range=[0, max(successCounts + [1]) * 1.1]),
+        xaxis=dict(title="Attack")
+    )
+    st.plotly_chart(countFig, use_container_width=True)
 
 
 def displayAttackExecutionTimes(results):
@@ -1375,9 +1396,9 @@ with st.container():
     attackDisplay = st.container(height=500, border=False)
     with attackDisplay:
         if(len(attacks) > 0):
-            for rowStart in range(0, len(attacks), 5):
-                rowAttacks = attacks[rowStart:rowStart + 5]
-                attackColumns = st.columns(5, gap="medium")
+            for rowStart in range(0, len(attacks), 6):
+                rowAttacks = attacks[rowStart:rowStart + 6]
+                attackColumns = st.columns(6, gap="medium")
                 for index, attackInfo in enumerate(rowAttacks):
                     with attackColumns[index]:
                         with st.container(border=True):
