@@ -144,7 +144,8 @@ def _runArtAttack(model, images, labels, attack, normalization=None, device="cpu
     labelsNumpy = tensorToNumpy(labels).astype(np.int64, copy=False)
     
     inputShape = tuple(images.shape[1:])
-    nbClasses = 10
+    with torch.no_grad():
+        nbClasses = int(model(images[:1].to(device)).shape[1])
     labelsOneHot = np.eye(nbClasses, dtype=np.float32)[labelsNumpy]
     
     artModel = PyTorchClassifier(

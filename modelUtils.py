@@ -1,21 +1,14 @@
-import hashlib
-import io
 import os
-import pickle
-from collections.abc import Mapping
 
 import streamlit as st
 import torch
 import torch.nn as nn
+from torchvision import models as tvModels
 
+import featuresUtils
 import validationUtils
 
-PRETRAINED_MODEL_CONFIG_NAME = "pretrained_cifar10_resnet18"
-PRETRAINED_MODEL_DISPLAY_NAME = "Pretrained CIFAR-10 ResNet-18"
-PRETRAINED_MODEL_SHA256 = "72D30CA70E7D54E24A26628113604C40BC872EB8DC7A44F50EC58C3A1400F1B0"
-
-CIFAR10_MEAN = [0.4914, 0.4822, 0.4465]
-CIFAR10_STD = [0.2471, 0.2435, 0.2616]
+DATA_PATH = featuresUtils.DATA_PATH
 
 
 class _NormalizedModel(torch.nn.Module):
@@ -131,20 +124,23 @@ class Cifar10ResNet(nn.Module):
         return x
 
 
-def buildCifar10Resnet18():
-    return Cifar10ResNet([2, 2, 2, 2], numClasses=10)
-
-
-@st.cache_resource(show_spinner=False)
-def loadPretrainedCifar10Resnet18(checkpointPath, expectedSha256=PRETRAINED_MODEL_SHA256):
-    if not isinstance(checkpointPath, str) or not checkpointPath.strip():
-        raise ValueError("A valid checkpoint path is required")
+def _buildSmallResnet18(spec):
+    checkpointPath = os.path.join(DATA_PATH, spec["checkpoint"])
+    expectedSha256 = str(spec.get("sha256", "")).upper()
     if not os.path.isfile(checkpointPath):
-        raise FileNotFoundError(f"Pretrained checkpoint not found: {checkpointPath}")
-
+        if len(expectedSha256) != 64 or any(c not in "0123456789ABCDEF" for c in expectedSha256):
+            raise ValueError("A valid SHA-256 checksum is required for a downloaded checkpoint")
+        if not spec.get("checkpoint_url"):
+            raise ValueError("A checkpoint URL is required for a downloaded checkpoint")
+        os.makedirs(os.path.dirname(checkpointPath), exist_ok=True)
+        try:
+            torch.hub.download_url_to_file(
+                spec["checkpoint_url"], checkpointPath, hash_prefix=expectedSha256.lower(), progress=False
+            )
+        except (OSError, RuntimeError, ValueError) as error:
+            raise RuntimeError(f"Failed to download pretrained checkpoint: {error}") from error
     actualSha256 = validationUtils._computeSha256(checkpointPath)
-    expectedSha256 = str(expectedSha256).upper()
-    if actualSha256 != expectedSha256:
+    if expectedSha256 and actualSha256 != expectedSha256:
         raise ValueError(
             "Checkpoint checksum mismatch. "
             f"Expected {expectedSha256}, got {actualSha256}."
@@ -158,28 +154,88 @@ def loadPretrainedCifar10Resnet18(checkpointPath, expectedSha256=PRETRAINED_MODE
     if not validationUtils._is_state_dict(checkpoint):
         raise ValueError("Checkpoint is not a valid tensor state dictionary")
 
-    model = buildCifar10Resnet18()
+    model = Cifar10ResNet([2, 2, 2, 2], numClasses=int(spec["num_classes"]))
+    model.maxpool = nn.Identity()
     try:
         model.load_state_dict(checkpoint, strict=True)
     except RuntimeError as error:
-        raise ValueError("Checkpoint is incompatible with CIFAR-10 ResNet-18 architecture") from error
+        raise ValueError("Checkpoint is incompatible with the small-image ResNet-18 architecture") from error
+    return model, actualSha256
 
+
+def _buildTorchvisionModel(spec):
+    architecture, weights = featuresUtils._resolveTorchvisionWeights(spec)
+    try:
+        stateDict = weights.get_state_dict(
+            model_dir=os.path.join(DATA_PATH, "pretrained_models", "torchvision"),
+            map_location="cpu",
+            check_hash=True,
+            weights_only=True,
+            progress=False,
+        )
+        model = tvModels.get_model(architecture, weights=None, num_classes=int(spec["num_classes"]))
+        model.load_state_dict(stateDict, strict=True)
+    except Exception as error:
+        raise RuntimeError(
+            f"Failed to load the pretrained {architecture} weights: {error}"
+        ) from error
+    return model, None
+
+
+def _buildRobustBenchModel(spec):
+    try:
+        from robustbench.utils import load_model
+    except ImportError as error:
+        raise RuntimeError(
+            "RobustBench or one of its dependencies is not installed. Install the project requirements."
+        ) from error
+
+    try:
+        model = load_model(
+            model_name=spec["model_name"],
+            dataset=spec["dataset"],
+            threat_model=spec["threat_model"],
+            model_dir=os.path.join(DATA_PATH, "pretrained_models", "robustbench"),
+        )
+    except (OSError, RuntimeError, ValueError, KeyError) as error:
+        raise RuntimeError(
+            f"Failed to load RobustBench model {spec['model_name']} for {spec['dataset']}: {error}"
+        ) from error
+    return model, None
+
+
+_MODEL_BUILDERS = {
+    "small_resnet18_no_maxpool": _buildSmallResnet18,
+    "torchvision": _buildTorchvisionModel,
+    "robustbench": _buildRobustBenchModel,
+}
+
+
+@st.cache_resource(show_spinner=False)
+def loadModel(modelName, datasetName):
+    spec = featuresUtils.getModelSpec(modelName, datasetName)
+    builder = _MODEL_BUILDERS.get(spec["builder"])
+    if builder is None:
+        raise ValueError(f"Unknown model builder '{spec['builder']}' for {modelName} on {datasetName}")
+
+    model, checkpointSha256 = builder(spec)
     model.eval()
 
+    inputShape = tuple(int(value) for value in spec["input_shape"])
+    numClasses = int(spec["num_classes"])
     with torch.no_grad():
-        logits = model(torch.zeros(4, 3, 32, 32))
-    if logits.ndim != 2 or logits.shape[1] != 10:
+        logits = model(torch.zeros(2, *inputShape))
+    if logits.ndim != 2 or logits.shape[1] != numClasses:
         raise ValueError(
-            "Model forward-pass validation failed: expected output shape [batch, 10]"
+            f"Model forward-pass validation failed: expected output shape [batch, {numClasses}], "
+            f"got {tuple(logits.shape)}"
         )
 
     return {
         "model": model,
-        "checkpointSha256": actualSha256,
+        "checkpointSha256": checkpointSha256,
         "outputShape": tuple(logits.shape),
-        "numClasses": int(logits.shape[1]),
-        "normalization": {
-            "mean": CIFAR10_MEAN,
-            "std": CIFAR10_STD,
-        },
+        "numClasses": numClasses,
+        "inputShape": inputShape,
+        "normalization": featuresUtils.getNormalization(spec),
     }

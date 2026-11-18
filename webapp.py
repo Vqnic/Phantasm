@@ -15,8 +15,8 @@ from torch.utils.data import DataLoader, Subset
 import attacker
 import configManager
 import datasetUtils
+import featuresUtils
 import modelUtils
-import validationUtils
 
 st.set_page_config(layout="wide")
 
@@ -830,18 +830,7 @@ def reviewGeneratedImagesDialog(attackInfo, reviewData=None):
         st.info("No retained image pairs are available for this attack yet.")
         return
 
-    cifar10ClassNames = [
-        "airplane",
-        "automobile",
-        "bird",
-        "cat",
-        "deer",
-        "dog",
-        "frog",
-        "horse",
-        "ship",
-        "truck",
-    ]
+    datasetClassNames = st.session_state.get("loadedDatasetClassNames") or []
 
     filterOption = st.selectbox(
         "Filter",
@@ -878,8 +867,8 @@ def reviewGeneratedImagesDialog(attackInfo, reviewData=None):
     attackSucceeded = bool(selectedPair.get("attackSucceeded"))
 
     def className(classIndex):
-        if 0 <= classIndex < len(cifar10ClassNames):
-            return cifar10ClassNames[classIndex]
+        if 0 <= classIndex < len(datasetClassNames):
+            return datasetClassNames[classIndex]
         return f"Unknown ({classIndex})"
 
     st.markdown(f"**Dataset Index:** {datasetIndex}")
@@ -1124,226 +1113,182 @@ with st.sidebar:
             confirmDeleteProject(selectedProject)
 
     st.divider()
-    st.subheader("PyTorch Model")
+    st.subheader("Dataset")
+    with st.container(border=True):
+        selectedDataset = st.selectbox(
+            "Select Dataset",
+            options=datasetUtils.getDatasetNames(),
+            disabled=attacks_running,
+        )
+        datasetSpec = featuresUtils.getDatasetSpec(selectedDataset)
+        st.caption(
+            f"{datasetSpec.get('description', selectedDataset)} | "
+            f"Classes: {datasetSpec['classes']} | Images: {datasetSpec['count']:,}"
+        )
+        datasetControls = st.empty()
+
+    st.divider()
+    st.subheader("Model")
+    selectedModelName = None
     with st.container(border=True):
         if attackConfig.projectName:
+            modelNames = featuresUtils.getModelNamesForDataset(selectedDataset)
             currentModel = attackConfig.config.get("model", "")
-            if currentModel:
-                st.write(f"Current model: `{currentModel}`")
-                if st.button("Change Model", key="change_pytorch_model", use_container_width=True, disabled=attacks_running):
-                    st.session_state.model_upload_version = (
-                        st.session_state.get("model_upload_version", 0) + 1
-                    )
-                    attackConfig.config["model"] = ""
-                    try:
-                        attackConfig.saveConfig()
-                    except OSError as error:
-                        st.error(str(error))
-                    else:
-                        st.session_state.pop("processed_model_upload", None)
-                        st.session_state.pop("model_upload_error", None)
-                        st.session_state.pop("loaded_pretrained_model_info", None)
-                        clearEvaluationArtifacts()
-                        st.rerun()
+            if not modelNames:
+                st.warning(f"No models have weights for {selectedDataset}.")
             else:
-                st.write(":red[No model selected.]")
-
-            modelSourceOptions = ("Pretrained CIFAR-10 ResNet-18", "Upload Custom PyTorch Model")
-            defaultModelSourceIndex = 0 if currentModel == modelUtils.PRETRAINED_MODEL_CONFIG_NAME else 1
-            modelSource = st.radio(
-                "Model Source",
-                modelSourceOptions,
-                index=defaultModelSourceIndex,
-                key=f"model_source_{attackConfig.projectName}",
-            )
-
-            if modelSource == "Pretrained CIFAR-10 ResNet-18":
+                selectedModelName = st.selectbox(
+                    "Select Model",
+                    options=modelNames,
+                    index=modelNames.index(currentModel) if currentModel in modelNames else 0,
+                    key=f"selected_model_{attackConfig.projectName}_{selectedDataset}",
+                    disabled=attacks_running,
+                )
+                selectedModelSpec = featuresUtils.getModelSpec(selectedModelName, selectedDataset)
+                selectedNormalization = featuresUtils.getNormalization(selectedModelSpec)
+                normalizationText = (
+                    f"mean {selectedNormalization['mean']}, std {selectedNormalization['std']}"
+                    if selectedNormalization
+                    else "none (raw [0, 1] pixels)"
+                )
                 st.caption(
-                    "CIFAR-10 normalization for later inference: "
-                    "mean [0.4914, 0.4822, 0.4465], std [0.2471, 0.2435, 0.2616]."
+                    f"{featuresUtils.getModelDescription(selectedModelName)} (weights for {selectedDataset})\n\n"
+                    f"Input shape: {tuple(selectedModelSpec['input_shape'])} | "
+                    f"Classes: {selectedModelSpec['num_classes']} | Normalization: {normalizationText}"
                 )
-                if st.button("Load Pretrained CIFAR-10 ResNet-18", key="load_pretrained_resnet18", use_container_width=True, disabled=attacks_running):
-                    checkpointPath = os.path.join(
-                        os.path.dirname(os.path.abspath(__file__)),
-                        "data",
-                        "pretrained_models",
-                        "resnet18.pt",
-                    )
-                    try:
-                        loadedPretrained = modelUtils.loadPretrainedCifar10Resnet18(
-                            checkpointPath,
-                            modelUtils.PRETRAINED_MODEL_SHA256,
-                        )
-                        attackConfig.config["model"] = modelUtils.PRETRAINED_MODEL_CONFIG_NAME
-                        attackConfig.saveConfig()
-                    except (FileNotFoundError, OSError, RuntimeError, ValueError) as error:
-                        st.error(str(error))
-                    else:
-                        st.session_state.loaded_pretrained_model_info = loadedPretrained
-                        st.session_state.loadedModel = loadedPretrained["model"]
-                        st.session_state.modelNormalization = loadedPretrained["normalization"]
-                        st.session_state.pop("model_upload_error", None)
-                        clearEvaluationArtifacts()
-                        st.toast(":green[Loaded pretrained CIFAR-10 ResNet-18 on CPU.]", icon="✅", duration=2)
-                        st.rerun()
 
-                loadedPretrainedInfo = st.session_state.get("loaded_pretrained_model_info")
-                if currentModel == modelUtils.PRETRAINED_MODEL_CONFIG_NAME and loadedPretrainedInfo:
-                    outputShape = loadedPretrainedInfo.get("outputShape")
-                    st.success(
-                        "\n".join(
-                            [
-                                f"Selected model: {modelUtils.PRETRAINED_MODEL_DISPLAY_NAME}",
-                                f"Checkpoint SHA-256: {loadedPretrainedInfo.get('checkpointSha256', 'Unknown')}",
-                                f"CPU forward output shape: {outputShape}",
-                            ]
-                        )
-                    )
-                elif currentModel == modelUtils.PRETRAINED_MODEL_CONFIG_NAME:
-                    st.info("Pretrained model is selected for this project. Click load to validate and cache it.")
+            if selectedModelName and st.button("Load Model", key="load_model", use_container_width=True, disabled=attacks_running):
+                try:
+                    with st.spinner("Loading model; pretrained weights may be downloaded on first use..."):
+                        loadedModelInfo = modelUtils.loadModel(selectedModelName, selectedDataset)
+                    attackConfig.config["model"] = selectedModelName
+                    attackConfig.saveConfig()
+                except (FileNotFoundError, OSError, RuntimeError, ValueError) as error:
+                    st.error(str(error))
+                else:
+                    st.session_state.loaded_model_info = loadedModelInfo
+                    st.session_state.loadedModelName = selectedModelName
+                    st.session_state.loadedModelDataset = selectedDataset
+                    st.session_state.loadedModel = loadedModelInfo["model"]
+                    st.session_state.modelNormalization = loadedModelInfo["normalization"]
+                    clearEvaluationArtifacts()
+                    st.toast(f":green[Loaded {selectedModelName} ({selectedDataset} weights) on CPU.]", icon="✅", duration=2)
+                    st.rerun()
 
-            elif modelSource == "Upload Custom PyTorch Model":
-                uploadVersion = st.session_state.get("model_upload_version", 0)
-                uploadKey = f"pytorch_model_upload_{attackConfig.projectName}_{uploadVersion}"
-                uploadedModel = st.file_uploader(
-                    "PyTorch model file (.pt or .pth)",
-                    type=["pt", "pth"],
-                    key=uploadKey,
-                )
-                if uploadedModel is not None:
-                    modelBytes = uploadedModel.getvalue()
-                    uploadFingerprint = (
-                        attackConfig.projectName,
-                        uploadedModel.name,
-                        hashlib.sha256(modelBytes).hexdigest(),
-                    )
-                    if st.session_state.get("processed_model_upload") != uploadFingerprint:
-                        try:
-                            validationUtils.validatePytorchModel(modelBytes)
-                            modelName = attackConfig.saveModel(uploadedModel.name, modelBytes)
-                            attackConfig.saveConfig()
-                        except (OSError, ValueError) as error:
-                            st.session_state.model_upload_error = str(error)
-                        else:
-                            st.session_state.pop("model_upload_error", None)
-                            st.session_state["processed_model_upload"] = uploadFingerprint
-                            st.session_state.pop("loaded_pretrained_model_info", None)
-                            clearEvaluationArtifacts()
-                            st.toast(f":green[Selected {modelName} for this project!]", icon="👍", duration=2)
-                            st.rerun()
-                    elif st.session_state.get("model_upload_error"):
-                        st.error(st.session_state.model_upload_error)
+            loadedModelInfo = st.session_state.get("loaded_model_info")
+            if loadedModelInfo and st.session_state.get("loadedModelName") == currentModel:
+                infoLines = [
+                    f"Loaded model: {currentModel} ({st.session_state.get('loadedModelDataset')} weights)",
+                    f"CPU forward output shape: {loadedModelInfo.get('outputShape')}",
+                ]
+                if loadedModelInfo.get("checkpointSha256"):
+                    infoLines.insert(1, f"Checkpoint SHA-256: {loadedModelInfo['checkpointSha256']}")
+                st.success("\n".join(infoLines))
+            elif selectedModelName:
+                st.info("Click Load Model to load the selected model with the weights for this dataset.")
+            elif modelNames:
+                st.write(":red[No model selected.]")
         else:
             st.info("Select or create a project before choosing a model.")
 
-    st.divider()
-    st.subheader("Dataset Selection")
-    with st.container(border=True):
-        if "dataset_num_workers_option" not in st.session_state:
-            st.session_state.dataset_num_workers_option = int(st.session_state.get("loadedDatasetNumWorkers", 8))
-
-        selectedDataset = st.selectbox(
-            "Select Dataset",
-            options=["CIFAR-10"],
-            disabled=attacks_running,
-        )  # Will let them select a predefined dataset to use for the attacks. (temporarily only cifar-10)
-
-        selectedNumWorkers = int(
-            st.selectbox(
-                "Developer: DataLoader workers",
-                options=[8, 0],
-                key="dataset_num_workers_option",
-                disabled=attacks_running,
-                help="Temporary test control for worker-count experiments.",
-            )
+    with datasetControls.container():
+        modelForDataset = selectedModelName or ""
+        compatibilityProblem = (
+            featuresUtils.checkCompatibility(modelForDataset, selectedDataset) if modelForDataset else None
         )
+        if compatibilityProblem:
+            st.warning(compatibilityProblem)
+        elif modelForDataset:
+            st.warning(f"Images size will be "
+                f"{tuple(featuresUtils.getModelSpec(modelForDataset, selectedDataset)['input_shape'])} "
+                f"to ensure compatibility between {selectedDataset} and {modelForDataset}.")
 
         testSizeOption = st.radio(
             "Test Size",
-            options=["Quick Test - 100 images", "Full Test - 10,000 images"],
+            options=["Quick Test - 100 images", "Full Test - All images"],
             index=0,
             key="dataset_test_size",
             disabled=attacks_running,
         )
 
         previousTestSizeOption = st.session_state.get("loadedTestSizeOption")
-        loadedNumWorkers = st.session_state.get("loadedDatasetNumWorkers")
         testSizeChanged = bool(previousTestSizeOption and previousTestSizeOption != testSizeOption)
-        workerCountChanged = loadedNumWorkers is not None and int(loadedNumWorkers) != selectedNumWorkers
 
-        if testSizeChanged or workerCountChanged:
+        if testSizeChanged:
             clearEvaluationArtifacts()
             loadedFullDataset = st.session_state.get("loadedFullDataset")
             loadedFullDataLoader = st.session_state.get("loadedFullDataLoader")
             if loadedFullDataset is not None and loadedFullDataLoader is not None:
-                fullLoaderForSelection = loadedFullDataLoader
-                if workerCountChanged:
-                    fullLoaderForSelection = DataLoader(
-                        loadedFullDataset,
-                        batch_size=loadedFullDataLoader.batch_size,
-                        num_workers=selectedNumWorkers,
-                        shuffle=False,
-                    )
-                    st.session_state.loadedFullDataLoader = fullLoaderForSelection
-
                 selectedLoader, selectedIndices = createSelectedTestLoader(
                     loadedFullDataset,
-                    fullLoaderForSelection,
+                    loadedFullDataLoader,
                     testSizeOption,
                 )
                 st.session_state.loadedDataLoader = selectedLoader
                 st.session_state.loadedDatasetIndices = selectedIndices
                 st.session_state.loadedDatasetCount = len(selectedIndices)
                 st.session_state.loadedTestSizeOption = testSizeOption
-                st.session_state.loadedDatasetNumWorkers = int(fullLoaderForSelection.num_workers)
-                if workerCountChanged:
-                    st.toast(
-                        f":green[Rebuilt DataLoader with {selectedNumWorkers} workers using cached CIFAR-10 data.]",
-                        icon="✅",
-                        duration=2,
-                    )
 
-        if st.button("Load Dataset", key="load_dataset", use_container_width=True, disabled=attacks_running):
-            if selectedDataset == "CIFAR-10":
-                datasetsRoot = os.path.join(
-                    os.path.dirname(os.path.abspath(__file__)),
-                    "data",
-                    "datasets",
+        loadDatasetClicked = st.button("Load Dataset", key="load_dataset", use_container_width=True, disabled=attacks_running)
+        if loadDatasetClicked and compatibilityProblem:
+            st.error(f"Cannot load {selectedDataset} for {modelForDataset}: {compatibilityProblem}")
+        elif loadDatasetClicked:
+            datasetsRoot = os.path.join(
+                os.path.dirname(os.path.abspath(__file__)),
+                "data",
+                "datasets",
+            )
+            progressBar = st.progress(0.0, text=f"Preparing {selectedDataset}...")
+
+            def updateDownloadProgress(fraction, text):
+                progressBar.progress(fraction, text=text)
+
+            try:
+                datasetUtils.ensureDatasetDownloaded(selectedDataset, datasetsRoot, updateDownloadProgress)
+                progressBar.progress(1.0, text=f"Loading {selectedDataset}...")
+                targetImageShape = (
+                    tuple(featuresUtils.getModelSpec(modelForDataset, selectedDataset)["input_shape"])
+                    if modelForDataset
+                    else tuple(datasetSpec["shape"])
                 )
-                try:
-                    cifar10TestDataset, cifar10TestLoader = datasetUtils.loadCifar10TestLoader(
-                        datasetsRoot,
-                        numWorkers=selectedNumWorkers,
-                    )
-                except (FileNotFoundError, OSError, RuntimeError, ValueError) as error:
-                    st.error(str(error))
-                else:
-                    selectedLoader, selectedIndices = createSelectedTestLoader(
-                        cifar10TestDataset,
-                        cifar10TestLoader,
-                        testSizeOption,
-                    )
-                    st.session_state.loadedDatasetName = "CIFAR-10"
-                    st.session_state.loadedFullDataset = cifar10TestDataset
-                    st.session_state.loadedFullDataLoader = cifar10TestLoader
-                    st.session_state.loadedDataset = cifar10TestDataset
-                    st.session_state.loadedDataLoader = selectedLoader
-                    st.session_state.loadedDatasetIndices = selectedIndices
-                    st.session_state.loadedDatasetCount = len(selectedIndices)
-                    st.session_state.loadedTestSizeOption = testSizeOption
-                    st.session_state.loadedDatasetNumWorkers = int(cifar10TestLoader.num_workers)
-                    st.session_state.loadedDatasetClasses = len(cifar10TestDataset.classes)
-                    sampleImage, _ = cifar10TestDataset[0]
-                    st.session_state.loadedDatasetImageShape = tuple(sampleImage.shape)
-                    clearEvaluationArtifacts()
-                    st.toast(":green[CIFAR-10 loaded successfully.]", icon="✅", duration=2)
+                testDataset, testLoader, classNames = datasetUtils.loadTestLoader(
+                    selectedDataset,
+                    datasetsRoot,
+                    imageShape=targetImageShape,
+                    numWorkers=0,
+                )
+            except (FileNotFoundError, OSError, RuntimeError, ValueError) as error:
+                progressBar.empty()
+                st.error(str(error))
+            else:
+                progressBar.empty()
+                selectedLoader, selectedIndices = createSelectedTestLoader(
+                    testDataset,
+                    testLoader,
+                    testSizeOption,
+                )
+                st.session_state.loadedDatasetName = selectedDataset
+                st.session_state.loadedFullDataset = testDataset
+                st.session_state.loadedFullDataLoader = testLoader
+                st.session_state.loadedDataset = testDataset
+                st.session_state.loadedDataLoader = selectedLoader
+                st.session_state.loadedDatasetIndices = selectedIndices
+                st.session_state.loadedDatasetCount = len(selectedIndices)
+                st.session_state.loadedTestSizeOption = testSizeOption
+                st.session_state.loadedDatasetNumWorkers = int(testLoader.num_workers)
+                st.session_state.loadedDatasetClasses = len(classNames)
+                st.session_state.loadedDatasetClassNames = classNames
+                sampleImage, _ = testDataset[0]
+                st.session_state.loadedDatasetImageShape = tuple(sampleImage.shape)
+                clearEvaluationArtifacts()
+                st.toast(f":green[{selectedDataset} loaded successfully.]", icon="✅", duration=2)
 
-        if st.session_state.get("loadedDatasetName") == "CIFAR-10":
+        if st.session_state.get("loadedDatasetName"):
             imageCount = st.session_state.get("loadedDatasetCount", 0)
             classCount = st.session_state.get("loadedDatasetClasses", 0)
             loadedTestSizeOption = st.session_state.get("loadedTestSizeOption", "Quick Test - 100 images")
-            loadedNumWorkers = st.session_state.get("loadedDatasetNumWorkers", 8)
-            imageShape = st.session_state.get("loadedDatasetImageShape", (3, 32, 32))
+            loadedNumWorkers = st.session_state.get("loadedDatasetNumWorkers", 0)
+            imageShape = st.session_state.get("loadedDatasetImageShape", (0, 0, 0))
             channels = imageShape[0] if len(imageShape) == 3 else 0
             height = imageShape[1] if len(imageShape) == 3 else 0
             width = imageShape[2] if len(imageShape) == 3 else 0
@@ -1378,10 +1323,29 @@ with col2:
             st.toast(":red[Select a project first.]", icon="⚠️")
         elif not attackConfig.config.get("model"):
             st.toast(":red[Select a model first.]", icon="⚠️")
+        elif st.session_state.get("loadedModelName") != attackConfig.config.get("model"):
+            st.toast(":red[Load the model by clicking the load button.]", icon="⚠️")
         elif not st.session_state.get("loadedModel"):
             st.toast(":red[Load the model by clicking the load button.]", icon="⚠️")
         elif not st.session_state.get("loadedDataLoader"):
             st.toast(":red[Load a dataset first.]", icon="⚠️")
+        elif featuresUtils.checkCompatibility(
+            attackConfig.config["model"], st.session_state.get("loadedDatasetName")
+        ) or st.session_state.get("loadedModelDataset") != st.session_state.get("loadedDatasetName"):
+            st.toast(
+                ":red[The loaded model's weights are for a different dataset than the loaded one. "
+                "Load the model and dataset for the same dataset.]",
+                icon="⚠️",
+            )
+        elif tuple(st.session_state.get("loadedDatasetImageShape", ())) != tuple(
+            featuresUtils.getModelSpec(
+                attackConfig.config["model"], st.session_state.get("loadedDatasetName")
+            )["input_shape"]
+        ):
+            st.toast(
+                ":red[The loaded dataset's image size does not match the model's input size. Reload the dataset.]",
+                icon="⚠️",
+            )
         elif not attackConfig.isSaved():
             st.toast(":red[Save your configuration first by clicking 'Save Project'.]", icon="⚠️")
         else:
