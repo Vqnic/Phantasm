@@ -36,7 +36,7 @@ class ConfigManager:
             if (
                 self.PROJECT_NAME_PATTERN.fullmatch(name)
                 and os.path.isdir(projectPath)
-                and os.path.isfile(os.path.join(projectPath, "attackConfig"))
+                and os.path.isfile(os.path.join(projectPath, "attackConfig.json"))
             ):
                 projects.append(name)
         return sorted(projects, key=str.casefold)
@@ -47,7 +47,7 @@ class ConfigManager:
             return self._emptyConfig()
         self._validateProjectName(projectName)
 
-        attacksPath = os.path.join(self.dataPath, projectName, "attackConfig")
+        attacksPath = os.path.join(self.dataPath, projectName, "attackConfig.json")
         with open(attacksPath, "r", encoding="utf-8") as file:
             config = json.load(file)
         if not isinstance(config, dict) or not isinstance(config.get("attacks"), list):
@@ -77,7 +77,7 @@ class ConfigManager:
         try:
             os.mkdir(os.path.join(projectPath, "input_images"))
             os.mkdir(os.path.join(projectPath, "output_images"))
-            with open(os.path.join(projectPath, "attackConfig"), "w", encoding="utf-8") as file:
+            with open(os.path.join(projectPath, "attackConfig.json"), "w", encoding="utf-8") as file:
                 json.dump(config, file, indent=4)
         except OSError:
             shutil.rmtree(projectPath)
@@ -104,7 +104,7 @@ class ConfigManager:
         if not isinstance(self.config, dict) or not isinstance(self.config.get("attacks"), list):
             raise ValueError("Config must contain an attacks list")
 
-        attacksPath = os.path.join(self.dataPath, self.projectName, "attackConfig")
+        attacksPath = os.path.join(self.dataPath, self.projectName, "attackConfig.json")
         with open(attacksPath, "w", encoding="utf-8") as file:
             json.dump(self.config, file, indent=4)
 
