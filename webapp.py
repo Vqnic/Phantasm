@@ -2,9 +2,11 @@ import hashlib
 import io
 import json
 import os
+import shutil
 import time
 import zipfile
 
+import numpy as np
 import streamlit as st
 
 import torch
@@ -14,9 +16,10 @@ from torch.utils.data import DataLoader, Subset
 
 import attacker
 import configManager
-import datasetUtils
-import featuresUtils
-import modelUtils
+from utils import datasetUtils
+from utils import featuresUtils
+from utils import modelUtils
+from utils import graphUtils
 
 st.set_page_config(layout="wide")
 
@@ -47,6 +50,10 @@ def formatAttackParamLabel(paramName):
         "stepSize": "Step Size",
         "iterations": "Iterations",
         "randomStart": "Random Start",
+        "maxIterations": "Max Iterations",
+        "learningRate": "Learning Rate",
+        "confidence": "Confidence",
+        "nbGrads": "Number of Gradients",
     }
     if paramName in knownLabels:
         return knownLabels[paramName]
@@ -93,6 +100,8 @@ def getCurrentEvaluationContext():
 def clearEvaluationArtifacts():
     st.session_state.pop("attackResults", None)
     st.session_state.pop("retainedAttackImages", None)
+    # Clean up disk storage for attack images
+    cleanupAttackImages()
 
 
 def findAttackResultById(attackResults, attackID):
@@ -146,6 +155,228 @@ def getAttackReviewAvailability(attackInfo):
         return False, resultEntry, "No reviewable images are available for this attack yet."
 
     return True, retainedForAttack, None
+
+
+def getAttackImageStorageDir():
+    """Get the base directory for storing attack images."""
+    projectName = attackConfig.projectName
+    baseDir = os.path.join(os.getcwd(), "temp", "attack_images", projectName)
+    return baseDir
+
+
+def getAttackImageDir(attackID):
+    """Get the directory for a specific attack's images."""
+    baseDir = getAttackImageStorageDir()
+    attackDir = os.path.join(baseDir, str(attackID))
+    return attackDir
+
+
+def initializeAttackImageDir(attackID):
+    """Create the directory for storing attack images."""
+    attackDir = getAttackImageDir(attackID)
+    os.makedirs(attackDir, exist_ok=True)
+    return attackDir
+
+
+def saveTensorAsPng(tensor, filePath):
+    """Save a tensor as a PNG file and return the file path."""
+    try:
+        imageArray = tensor.detach().cpu().clamp(0.0, 1.0).permute(1, 2, 0).numpy()
+        imageUint8 = (imageArray * 255.0).round().clip(0, 255).astype("uint8")
+        image = Image.fromarray(imageUint8)
+        image.save(filePath)
+        return filePath
+    except Exception as e:
+        print(f"Error saving PNG: {e}")
+        return None
+
+
+def loadPngAsTensor(filePath):
+    """Load a PNG file as a tensor."""
+    try:
+        image = Image.open(filePath)
+        imageArray = np.array(image, dtype=np.float32) / 255.0
+        tensor = torch.from_numpy(imageArray).permute(2, 0, 1)
+        return tensor
+    except Exception as e:
+        print(f"Error loading PNG: {e}")
+        return None
+
+
+def cleanupAttackImages(attackID=None):
+    """Clean up stored attack images. If attackID is None, clean all."""
+    baseDir = getAttackImageStorageDir()
+    if attackID is None:
+        # Clean all images for the project
+        if os.path.exists(baseDir):
+            try:
+                shutil.rmtree(baseDir)
+            except Exception as e:
+                print(f"Error cleaning up attack images: {e}")
+    else:
+        # Clean images for a specific attack
+        attackDir = getAttackImageDir(attackID)
+        if os.path.exists(attackDir):
+            try:
+                shutil.rmtree(attackDir)
+            except Exception as e:
+                print(f"Error cleaning up attack images for {attackID}: {e}")
+
+
+
+def generateAttackImagesZip(attackInfo, reviewData):
+    """Generate a ZIP file containing all retained images for an attack."""
+    if not isinstance(reviewData, dict):
+        return None
+    
+    retainedPairs = reviewData.get("pairs", [])
+    if not isinstance(retainedPairs, list) or len(retainedPairs) == 0:
+        return None
+    
+    datasetClassNames = st.session_state.get("loadedDatasetClassNames") or []
+    
+    def sanitizeFileComponent(value):
+        text = str(value)
+        allowed = []
+        for char in text:
+            if char.isalnum() or char in ("-", "_"):
+                allowed.append(char)
+            elif char in (" ", "."):
+                allowed.append("_")
+        sanitized = "".join(allowed).strip("_")
+        return sanitized or "attack"
+    
+    def loadPngAsBytes(filePath):
+        try:
+            with open(filePath, "rb") as f:
+                return f.read()
+        except Exception:
+            return None
+    
+    displayName = attackInfo.get("displayName", f"{attackInfo.get('attackLib', '')} {attackInfo.get('attackName', '')}")
+    safeAttackName = sanitizeFileComponent(attackInfo.get("attackName", "attack"))
+    safeDisplayName = sanitizeFileComponent(displayName)
+    
+    zipBuffer = io.BytesIO()
+    imageCount = 0
+    
+    with zipfile.ZipFile(zipBuffer, mode="w", compression=zipfile.ZIP_DEFLATED) as zipFile:
+        # Create a summary file with metadata
+        summaryLines = [
+            f"Attack Export Summary",
+            f"=====================",
+            f"",
+            f"Display Name: {displayName}",
+            f"Library: {attackInfo.get('attackLib', '')}",
+            f"Attack Name: {attackInfo.get('attackName', '')}",
+            f"Attack ID: {attackInfo.get('attackID', '')}",
+            f"",
+            f"Parameters:",
+        ]
+        
+        attackParams = attackInfo.get("attackParams", {})
+        if isinstance(attackParams, dict) and attackParams:
+            for paramKey, paramValue in attackParams.items():
+                summaryLines.append(f"  {paramKey}: {paramValue}")
+        else:
+            summaryLines.append("  None")
+        
+        summaryLines.extend([
+            f"",
+            f"Total Image Pairs: {len(retainedPairs)}",
+            f"",
+            f"Images:",
+        ])
+        
+        # Add all image pairs
+        for sampleIndex, pair in enumerate(retainedPairs):
+            originalImagePath = pair.get("originalImagePath")
+            adversarialImagePath = pair.get("adversarialImagePath")
+            
+            # Try disk-based paths first, fall back to in-memory tensors
+            if originalImagePath and adversarialImagePath:
+                originalPngBytes = loadPngAsBytes(originalImagePath)
+                adversarialPngBytes = loadPngAsBytes(adversarialImagePath)
+            else:
+                # Backward compatibility: load from in-memory tensors
+                originalImage = pair.get("originalImage")
+                adversarialImage = pair.get("adversarialImage")
+                
+                if isinstance(originalImage, torch.Tensor) and isinstance(adversarialImage, torch.Tensor):
+                    try:
+                        origArray = originalImage.detach().cpu().clamp(0.0, 1.0).permute(1, 2, 0).numpy()
+                        origUint8 = (origArray * 255.0).round().clip(0, 255).astype("uint8")
+                        origImage = Image.fromarray(origUint8)
+                        origBuffer = io.BytesIO()
+                        origImage.save(origBuffer, format="PNG")
+                        originalPngBytes = origBuffer.getvalue()
+                        
+                        advArray = adversarialImage.detach().cpu().clamp(0.0, 1.0).permute(1, 2, 0).numpy()
+                        advUint8 = (advArray * 255.0).round().clip(0, 255).astype("uint8")
+                        advImage = Image.fromarray(advUint8)
+                        advBuffer = io.BytesIO()
+                        advImage.save(advBuffer, format="PNG")
+                        adversarialPngBytes = advBuffer.getvalue()
+                    except Exception:
+                        continue
+                else:
+                    continue
+            
+            if originalPngBytes is None or adversarialPngBytes is None:
+                continue
+            
+            groundTruth = int(pair.get("label", -1))
+            cleanPrediction = int(pair.get("cleanPrediction", -1))
+            adversarialPrediction = int(pair.get("adversarialPrediction", -1))
+            datasetIndex = pair.get("datasetIndex", "?")
+            attackSucceeded = bool(pair.get("attackSucceeded"))
+            
+            def className(classIndex):
+                if 0 <= classIndex < len(datasetClassNames):
+                    return datasetClassNames[classIndex]
+                return f"Unknown ({classIndex})"
+            
+            safeDatasetIndex = sanitizeFileComponent(datasetIndex)
+            fileStem = f"sample_{sampleIndex+1:04d}_idx{safeDatasetIndex}"
+            
+            # Add images
+            zipFile.writestr(f"images/{fileStem}_original.png", originalPngBytes)
+            zipFile.writestr(f"images/{fileStem}_adversarial.png", adversarialPngBytes)
+            
+            # Add metadata for this pair
+            pairMetadata = {
+                "sampleIndex": sampleIndex + 1,
+                "datasetIndex": datasetIndex,
+                "groundTruth": {
+                    "index": groundTruth,
+                    "name": className(groundTruth),
+                },
+                "cleanPrediction": {
+                    "index": cleanPrediction,
+                    "name": className(cleanPrediction),
+                },
+                "adversarialPrediction": {
+                    "index": adversarialPrediction,
+                    "name": className(adversarialPrediction),
+                },
+                "attackSucceeded": attackSucceeded,
+            }
+            zipFile.writestr(f"metadata/{fileStem}_metadata.json", json.dumps(pairMetadata, indent=2))
+            
+            # Update summary
+            summaryLines.append(
+                f"  {sampleIndex+1}. Dataset #{datasetIndex} - {'Success' if attackSucceeded else 'Not successful'}"
+            )
+            imageCount += 1
+        
+        # Write summary to ZIP
+        zipFile.writestr("SUMMARY.txt", "\n".join(summaryLines))
+    
+    if imageCount == 0:
+        return None
+    
+    zipBuffer.seek(0)
+    return zipBuffer.getvalue()
 
 
 def createSelectedTestLoader(fullDataset, referenceLoader, testSizeOption):
@@ -321,14 +552,19 @@ def runAttacksAndGenerateResults(status_placeholder):
                         if useCudaTiming:
                             torch.cuda.synchronize()
                         retentionFunctionStart = time.perf_counter()
-                        retainedPairs = attacker.collectRetainedImagePairs(
+                        
+                        # Initialize storage directory for this attack
+                        attackImageDir = initializeAttackImageDir(attack["attackID"])
+                        
+                        # Use disk-based storage to retain ALL images
+                        retainedPairs = attacker.collectRetainedImagePairsWithDiskStorage(
                             model,
                             dataLoader,
                             advExamples,
                             datasetIndices,
+                            attackImageDir,
                             normalization,
                             device,
-                            maxPairs=20,
                             timingCollector=stageTimings,
                         )
                         if useCudaTiming:
@@ -503,8 +739,9 @@ def buildDonutFigure(results):
         (a.get("displayName", f"{a['attackLib']}<br>{a['attackName']}"), a["advCorrect"], a["total"]) for a in attacks
     ]
 
-    donut_width = 0.1
-    gap = 0.005
+    num_donuts = len(panels)
+    donut_width = max(0.08, 0.9 / num_donuts)
+    gap = 0.01
     fig = go.Figure()
     annotations = []
     for index, (title, correct, total) in enumerate(panels):
@@ -519,260 +756,20 @@ def buildDonutFigure(results):
                 domain=dict(x=[start, start + donut_width], y=[0.2, 0.8]),
                 textinfo="percent",
                 showlegend=index == 0,
+                hovertemplate="<b>%{label}</b><br>%{value} samples (%{percent})<extra></extra>",
             )
         )
         annotations.append(
-            dict(text=title, x=start + donut_width / 2, y=0.5, showarrow=False, font=dict(size=12), xanchor="center", yanchor="middle")
+            dict(text=title, x=start + donut_width / 2, y=0.05, showarrow=False, font=dict(size=11), xanchor="center", yanchor="top")
         )
     fig.update_layout(
         annotations=annotations,
-        margin=dict(t=15, b=15, l=0, r=15),
+        margin=dict(t=15, b=50, l=0, r=15),
         height=280,
     )
     return fig
 
 
-def displayDonutResults(attacks):
-    # Display only the classification breakdown donuts.
-    st.subheader("Classification Breakdown")
-    st.plotly_chart(buildDonutFigure(attacks), use_container_width=True, config={"displayModeBar": False})
-
-
-def displayResults(results):
-    # Display only the attack accuracy comparison graph.
-    cleanAccuracy = results.get("cleanAccuracy", 0)
-    attacks = results.get("attacks", [])
-    
-    if not attacks:
-        st.warning("No attacks completed successfully. Check error messages above.")
-        return
-    
-    # Check if any attack is missing 'cleanCorrect' field, indicating older results
-    if any("cleanCorrect" not in a for a in attacks):
-        st.info("These results are from an older run. Click Run Attacks again to refresh them.")
-        return
-    
-    # Pool of bright colors for each attack
-    bright_colors = [
-        "#ef4444",  # Bright Red
-        "#45B7D1",  # Bright Blue
-        "#FFA07A",  # Light Salmon
-        "#F7DC6F",  # Bright Yellow
-        "#BB8FCE",  # Bright Purple
-        "#A8E6CF",  # Light Green
-    ]
-    
-    attackLabels = [a.get("displayName", f"{a['attackLib']}<br>{a['attackName']}") for a in attacks]
-    
-    accuracies = [cleanAccuracy] + [a["robustAccuracy"] for a in attacks]
-    # Green for clean, then cycle through bright colors for each attack
-    bar_colors = ["#22c55e"] + [bright_colors[i % len(bright_colors)] for i in range(len(attacks))]
-    
-    fig = go.Figure(
-        go.Bar(
-            x=["Clean"] + attackLabels,
-            y=accuracies,
-            marker_color=bar_colors,
-            text=[f"{value * 100:.1f}%" for value in accuracies],
-            textposition="outside",
-        )
-    )
-    fig.update_layout(
-        title="Accuracy Across Attacks",
-        yaxis=dict(title="Accuracy", range=[0, 1.1], tickformat=".0%"),
-        xaxis=dict(title="Attack")
-    )
-    st.plotly_chart(fig, use_container_width=True)
-
-    # Second graph: successful adversarial samples (originally correct, now misclassified) per attack
-    successCounts = [a["flipped"] for a in attacks]
-    attackColors = bar_colors[1:]
-
-    countFig = go.Figure(
-        go.Bar(
-            x=attackLabels,
-            y=successCounts,
-            marker_color=attackColors,
-            text=[str(count) for count in successCounts],
-            textposition="outside",
-        )
-    )
-    countFig.update_layout(
-        title="Successful Adversarial Samples Across Attacks",
-        yaxis=dict(title="Successful Samples", range=[0, max(successCounts + [1]) * 1.1]),
-        xaxis=dict(title="Attack")
-    )
-    st.plotly_chart(countFig, use_container_width=True)
-
-
-def displayAttackExecutionTimes(results):
-    timingEntries = results.get("attackTimings", {}) if isinstance(results, dict) else {}
-    timingSummary = results.get("timingSummary", {}) if isinstance(results, dict) else {}
-    if not isinstance(timingEntries, dict) or not timingEntries:
-        return
-
-    st.subheader("Attack Execution Time")
-    if isinstance(timingSummary, dict) and timingSummary:
-        buttonToEvaluationLatencySeconds = timingSummary.get("buttonToEvaluationLatencySeconds")
-        evaluationComputeSeconds = timingSummary.get("evaluationComputeSeconds")
-        totalButtonToCompletionSeconds = timingSummary.get("totalButtonToCompletionSeconds")
-        dataLoaderNumWorkers = timingSummary.get("dataLoaderNumWorkers")
-
-        if not isinstance(evaluationComputeSeconds, (int, float)):
-            evaluationComputeSeconds = timingSummary.get("totalEvaluationSeconds")
-        if not isinstance(totalButtonToCompletionSeconds, (int, float)):
-            totalButtonToCompletionSeconds = timingSummary.get("totalEvaluationSeconds")
-
-        attackGenerationSeconds = timingSummary.get("attackGenerationSeconds")
-        otherEvaluationSeconds = timingSummary.get("otherEvaluationSeconds")
-        detailedStageTimings = timingSummary.get("detailedStageTimings", {})
-        unaccountedEvaluationOverheadSeconds = timingSummary.get("unaccountedEvaluationOverheadSeconds")
-        timingBoundaryResidualSeconds = timingSummary.get("timingBoundaryResidualSeconds")
-        stageAccountingResidualSeconds = timingSummary.get("stageAccountingResidualSeconds")
-        functionWallClockDiagnostics = timingSummary.get("functionWallClockDiagnostics", [])
-        outsideAttackAndHelperFunctionsSeconds = timingSummary.get("outsideAttackAndHelperFunctionsSeconds")
-
-        if isinstance(totalButtonToCompletionSeconds, (int, float)):
-            st.markdown(f"**Total Button-to-Completion Time:** {totalButtonToCompletionSeconds:.2f} seconds")
-        else:
-            st.markdown("**Total Button-to-Completion Time:** N/A (button timestamp unavailable)")
-
-        if isinstance(buttonToEvaluationLatencySeconds, (int, float)):
-            st.markdown(f"**Button-to-Evaluation Latency:** {buttonToEvaluationLatencySeconds:.2f} seconds")
-        else:
-            st.markdown("**Button-to-Evaluation Latency:** N/A (button timestamp unavailable)")
-
-        if isinstance(evaluationComputeSeconds, (int, float)):
-            st.markdown(f"**Evaluation Compute Time:** {evaluationComputeSeconds:.2f} seconds")
-
-        if isinstance(dataLoaderNumWorkers, int):
-            st.markdown(f"**DataLoader Workers Used:** {dataLoaderNumWorkers}")
-
-        if isinstance(attackGenerationSeconds, (int, float)):
-            st.markdown(f"**Total Attack Generation Time:** {attackGenerationSeconds:.2f} seconds")
-        if isinstance(otherEvaluationSeconds, (int, float)):
-            st.markdown(f"**Other Evaluation Processing Time:** {otherEvaluationSeconds:.2f} seconds")
-
-        if isinstance(timingBoundaryResidualSeconds, (int, float)):
-            st.caption(
-                "Timing boundary check delta "
-                f"(Button-to-Evaluation Latency + Evaluation Compute Time - Total Button-to-Completion Time): "
-                f"{(-timingBoundaryResidualSeconds):.6f} seconds"
-            )
-        if isinstance(stageAccountingResidualSeconds, (int, float)):
-            st.caption(
-                "Stage accounting check delta "
-                f"(Detailed Stages + Unaccounted Evaluation Overhead - Evaluation Compute Time): "
-                f"{(-stageAccountingResidualSeconds):.6f} seconds"
-            )
-
-        if isinstance(evaluationComputeSeconds, (int, float)) and evaluationComputeSeconds > 0 and isinstance(detailedStageTimings, dict):
-            stageRows = [
-                {
-                    "Processing stage": "Attack Generation",
-                    "Duration (seconds)": detailedStageTimings.get("attackGenerationSeconds", 0.0),
-                },
-                {
-                    "Processing stage": "Clean Model Inference / Baseline Predictions",
-                    "Duration (seconds)": detailedStageTimings.get("cleanModelInferenceSeconds", 0.0),
-                },
-                {
-                    "Processing stage": "Adversarial Model Inference",
-                    "Duration (seconds)": detailedStageTimings.get("adversarialModelInferenceSeconds", 0.0),
-                },
-                {
-                    "Processing stage": "Accuracy and Metric Calculations",
-                    "Duration (seconds)": detailedStageTimings.get("accuracyMetricCalculationSeconds", 0.0),
-                },
-                {
-                    "Processing stage": "Image Pair Retention / Processing",
-                    "Duration (seconds)": detailedStageTimings.get("imagePairRetentionProcessingSeconds", 0.0),
-                },
-                {
-                    "Processing stage": "Batch Preparation / Tensor Transfers",
-                    "Duration (seconds)": detailedStageTimings.get("batchPreparationSeconds", 0.0),
-                },
-                {
-                    "Processing stage": "DataLoader Batch Fetch / Iteration Wait",
-                    "Duration (seconds)": detailedStageTimings.get("dataLoaderFetchSeconds", 0.0),
-                },
-                {
-                    "Processing stage": "Model Preparation / Wrapping",
-                    "Duration (seconds)": detailedStageTimings.get("modelPreparationSeconds", 0.0),
-                },
-                {
-                    "Processing stage": "Evaluation Orchestration / Result Assembly",
-                    "Duration (seconds)": detailedStageTimings.get("evaluationOrchestrationSeconds", 0.0),
-                },
-                {
-                    "Processing stage": "Unaccounted Evaluation Overhead",
-                    "Duration (seconds)": float(unaccountedEvaluationOverheadSeconds or 0.0),
-                },
-            ]
-
-            tableRows = []
-            for row in stageRows:
-                durationValue = float(row["Duration (seconds)"])
-                percentOfTotal = (durationValue / evaluationComputeSeconds) * 100.0
-                tableRows.append(
-                    {
-                        "Processing stage": row["Processing stage"],
-                        "Duration in seconds": f"{durationValue:.2f}",
-                        "Percentage of evaluation compute time": f"{percentOfTotal:.2f}%",
-                    }
-                )
-
-            st.table(tableRows)
-
-            if isinstance(functionWallClockDiagnostics, list) and functionWallClockDiagnostics:
-                diagnosticRows = []
-                for row in functionWallClockDiagnostics:
-                    functionName = str(row.get("functionName", ""))
-                    totalFunctionSeconds = float(row.get("totalFunctionSeconds", 0.0))
-                    internallyMeasuredSeconds = float(row.get("internallyMeasuredSeconds", 0.0))
-                    unmeasuredInternalSeconds = float(row.get("unmeasuredInternalSeconds", 0.0))
-                    dataLoaderPassCount = int(row.get("dataLoaderPassCount", 0))
-                    diagnosticRows.append(
-                        {
-                            "Function name": functionName,
-                            "DataLoader passes": dataLoaderPassCount,
-                            "Total function duration (s)": f"{totalFunctionSeconds:.2f}",
-                            "Internally measured time (s)": f"{internallyMeasuredSeconds:.2f}",
-                            "Unmeasured internal time (s)": f"{unmeasuredInternalSeconds:.2f}",
-                        }
-                    )
-
-                st.markdown("**Whole-Function Diagnostics**")
-                st.table(diagnosticRows)
-
-            if isinstance(outsideAttackAndHelperFunctionsSeconds, (int, float)):
-                st.markdown(
-                    "**Remaining Time Outside Attack Generation and Helper Functions:** "
-                    f"{outsideAttackAndHelperFunctionsSeconds:.2f} seconds"
-                )
-
-    timingRows = []
-    for timingInfo in timingEntries.values():
-        displayName = timingInfo.get("displayName") or f"{timingInfo.get('attackLib', '')} {timingInfo.get('attackName', '')}"
-        status = timingInfo.get("status", "unknown")
-        elapsedSeconds = timingInfo.get("executionTimeSeconds")
-        durationText = f"{elapsedSeconds:.2f} seconds" if isinstance(elapsedSeconds, (int, float)) else "N/A"
-        if status != "completed":
-            durationText = f"Failed ({durationText})"
-
-        timingRows.append(
-            {
-                "Attack": displayName,
-                "Library": timingInfo.get("attackLib", ""),
-                "Duration": durationText,
-            }
-        )
-
-    for row in timingRows:
-        st.markdown(f"- **{row['Attack']}** ({row['Library']}): Attack Generation Time: {row['Duration']}")
-
-
-@st.dialog("Add a new project")
 def addProjectDialog():
     with st.form("add_project_form", clear_on_submit=True):
         projectName = st.text_input("Project name")
@@ -805,23 +802,7 @@ def confirmDeleteProject(projectName):
         st.rerun()
 
 
-@st.dialog("Review Generated Images")
 def reviewGeneratedImagesDialog(attackInfo, reviewData=None):
-    displayName = attackInfo.get("displayName", f"{attackInfo.get('attackLib', '')} {attackInfo.get('attackName', '')}")
-    st.markdown(f"**Display Name:** {displayName}")
-    st.markdown(f"**Library:** {attackInfo.get('attackLib', '')}")
-    st.markdown(f"**Attack Type:** {attackInfo.get('attackName', '')}")
-    st.markdown(f"**Attack ID:** {attackInfo.get('attackID', '')}")
-
-    attackParams = attackInfo.get("attackParams", {})
-    st.markdown("**Parameters**")
-    if isinstance(attackParams, dict) and attackParams:
-        for paramKey, paramValue in attackParams.items():
-            label = formatAttackParamLabel(str(paramKey))
-            st.markdown(f"- **{label}:** {paramValue}")
-    else:
-        st.caption("No parameters configured")
-
     retainedPairs = []
     if isinstance(reviewData, dict):
         retainedPairs = reviewData.get("pairs", [])
@@ -832,32 +813,40 @@ def reviewGeneratedImagesDialog(attackInfo, reviewData=None):
 
     datasetClassNames = st.session_state.get("loadedDatasetClassNames") or []
 
-    filterOption = st.selectbox(
-        "Filter",
-        options=["All retained images", "Successful attacks only"],
-        key=f"review_filter_{attackInfo.get('attackID')}",
-    )
+    # Create left and right columns for the entire review section
+    col_left, col_right = st.columns([1, 2], gap="medium")
+    
+    with col_left:
+        st.markdown("**Controls**")
+        
+        filterOption = st.selectbox(
+            "Filter",
+            options=["All retained images", "Successful attacks only"],
+            key=f"review_filter_{attackInfo.get('attackID')}",
+        )
 
-    filteredPairs = retainedPairs
-    if filterOption == "Successful attacks only":
-        filteredPairs = [pair for pair in retainedPairs if pair.get("attackSucceeded")]
+        filteredPairs = retainedPairs
+        if filterOption == "Successful attacks only":
+            filteredPairs = [pair for pair in retainedPairs if pair.get("attackSucceeded")]
 
-    if len(filteredPairs) == 0:
-        st.info("No retained samples match the selected filter.")
-        return
+        if len(filteredPairs) == 0:
+            st.info("No retained samples match the selected filter.")
+            return
 
-    sampleOptions = []
-    for sampleIndex, pair in enumerate(filteredPairs):
-        datasetIndex = pair.get("datasetIndex", "?")
-        successText = "Success" if pair.get("attackSucceeded") else "Not successful"
-        sampleOptions.append(f"Sample {sampleIndex + 1} - Dataset #{datasetIndex} ({successText})")
+        sampleOptions = []
+        for sampleIndex, pair in enumerate(filteredPairs):
+            datasetIndex = pair.get("datasetIndex", "?")
+            successText = "Success" if pair.get("attackSucceeded") else "Not successful"
+            sampleOptions.append(f"Sample {sampleIndex + 1} - Dataset #{datasetIndex} ({successText})")
 
-    selectedSampleLabel = st.selectbox(
-        "Sample",
-        options=sampleOptions,
-        index=0,
-        key=f"review_sample_{attackInfo.get('attackID')}",
-    )
+        selectedSampleLabel = st.selectbox(
+            "Sample",
+            options=sampleOptions,
+            index=0,
+            key=f"review_sample_{attackInfo.get('attackID')}",
+        )
+    
+    # Now get the selected pair after the sample selector is in col_left
     selectedPair = filteredPairs[sampleOptions.index(selectedSampleLabel)]
 
     groundTruth = int(selectedPair.get("label", -1))
@@ -871,30 +860,48 @@ def reviewGeneratedImagesDialog(attackInfo, reviewData=None):
             return datasetClassNames[classIndex]
         return f"Unknown ({classIndex})"
 
-    st.markdown(f"**Dataset Index:** {datasetIndex}")
-    st.markdown(f"**Ground Truth:** {groundTruth} ({className(groundTruth)})")
-    st.markdown(f"**Clean Prediction:** {cleanPrediction} ({className(cleanPrediction)})")
-    st.markdown(
-        f"**Adversarial Prediction:** {adversarialPrediction} ({className(adversarialPrediction)})"
-    )
-    st.markdown(f"**Attack Succeeded:** {'Yes' if attackSucceeded else 'No'}")
+    # Load images from disk
+    originalImagePath = selectedPair.get("originalImagePath")
+    adversarialImagePath = selectedPair.get("adversarialImagePath")
+    
+    if not originalImagePath or not adversarialImagePath:
+        # Fallback for in-memory tensors (backward compatibility)
+        originalImage = selectedPair.get("originalImage")
+        adversarialImage = selectedPair.get("adversarialImage")
+        if isinstance(originalImage, torch.Tensor) and isinstance(adversarialImage, torch.Tensor):
+            originalImageToDisplay = originalImage.detach().cpu().clamp(0.0, 1.0).permute(1, 2, 0).numpy()
+            adversarialImageToDisplay = adversarialImage.detach().cpu().clamp(0.0, 1.0).permute(1, 2, 0).numpy()
+        else:
+            st.info("Retained image files are unavailable for this sample.")
+            return
+    else:
+        # Load from disk
+        try:
+            originalImageObj = Image.open(originalImagePath)
+            adversarialImageObj = Image.open(adversarialImagePath)
+            originalImageToDisplay = np.array(originalImageObj, dtype=np.float32) / 255.0
+            adversarialImageToDisplay = np.array(adversarialImageObj, dtype=np.float32) / 255.0
+        except Exception as e:
+            st.error(f"Could not load images from disk: {e}")
+            return
 
-    originalImage = selectedPair.get("originalImage")
-    adversarialImage = selectedPair.get("adversarialImage")
-    if not isinstance(originalImage, torch.Tensor) or not isinstance(adversarialImage, torch.Tensor):
-        st.info("Retained image tensors are unavailable for this sample.")
-        return
-
-    originalImageToDisplay = originalImage.detach().cpu().clamp(0.0, 1.0).permute(1, 2, 0).numpy()
-    adversarialImageToDisplay = adversarialImage.detach().cpu().clamp(0.0, 1.0).permute(1, 2, 0).numpy()
-
-    originalColumn, adversarialColumn = st.columns(2)
-    with originalColumn:
-        st.markdown("**Original Image**")
-        st.image(originalImageToDisplay, use_container_width=True)
-    with adversarialColumn:
-        st.markdown("**Adversarial Image**")
-        st.image(adversarialImageToDisplay, use_container_width=True)
+    # Right column: images and metrics
+    with col_right:
+        # Images side by side
+        img_col1, img_col2 = st.columns(2, gap="small")
+        
+        with img_col1:
+            st.image(originalImageToDisplay, use_container_width=True)
+            st.caption(f"**Original Image From Dataset**")
+            st.caption(f"Ground Truth: \n{className(groundTruth)}")
+            cleanMatchColor = ":green" if cleanPrediction == groundTruth else ":red"
+            st.caption(f"Clean Prediction {cleanMatchColor}[\n{className(cleanPrediction)}]")
+        
+        with img_col2:
+            st.image(adversarialImageToDisplay, use_container_width=True)
+            st.caption(f"**Image After Applying Attack**")
+            advMatchColor = ":green" if adversarialPrediction == groundTruth else ":red"
+            st.caption(f"Adversarial Prediction {advMatchColor}[\n{className(adversarialPrediction)}]")
 
     def sanitizeFileComponent(value):
         text = str(value)
@@ -907,19 +914,20 @@ def reviewGeneratedImagesDialog(attackInfo, reviewData=None):
         sanitized = "".join(allowed).strip("_")
         return sanitized or "attack"
 
-    def tensorToPngBytes(imageTensor):
-        imageArray = imageTensor.detach().cpu().clamp(0.0, 1.0).permute(1, 2, 0).numpy()
-        imageUint8 = (imageArray * 255.0).round().clip(0, 255).astype("uint8")
-        image = Image.fromarray(imageUint8)
-        imageBuffer = io.BytesIO()
-        image.save(imageBuffer, format="PNG")
-        return imageBuffer.getvalue()
+    def loadPngAsBytes(filePath):
+        try:
+            with open(filePath, "rb") as f:
+                return f.read()
+        except Exception as e:
+            print(f"Error loading PNG bytes: {e}")
+            return None
 
-    try:
-        originalPngBytes = tensorToPngBytes(originalImage)
-        adversarialPngBytes = tensorToPngBytes(adversarialImage)
-    except Exception:
-        st.info("Selected sample cannot be exported because image data is invalid.")
+    # Load image bytes for download
+    originalPngBytes = loadPngAsBytes(originalImagePath) if originalImagePath else None
+    adversarialPngBytes = loadPngAsBytes(adversarialImagePath) if adversarialImagePath else None
+    
+    if originalPngBytes is None or adversarialPngBytes is None:
+        st.warning("Selected sample cannot be exported because image data is unavailable.")
         return
 
     metadata = {
@@ -957,14 +965,41 @@ def reviewGeneratedImagesDialog(attackInfo, reviewData=None):
         zipFile.writestr("metadata.json", json.dumps(metadata, indent=2))
     zipBytes = zipBuffer.getvalue()
 
-    st.download_button(
-        "Download Selected Image Pair",
-        data=zipBytes,
-        file_name=f"{fileStem}.zip",
-        mime="application/zip",
-        key=f"download_pair_{attackInfo.get('attackID')}_{datasetIndex}",
-        use_container_width=True,
-    )
+    # Add download buttons to left column
+    with col_left:
+        st.markdown("**Downloads**")
+        st.download_button(
+            "Download Selected Pair",
+            data=zipBytes,
+            file_name=f"{fileStem}.zip",
+            mime="application/zip",
+            key=f"download_pair_{attackInfo.get('attackID')}_{datasetIndex}",
+            use_container_width=True,
+        )
+        
+        # Export all images button with caching
+        cacheKey = f"export_all_zip_{attackInfo.get('attackID')}"
+        if cacheKey not in st.session_state:
+            allImagesZipBytes = generateAttackImagesZip(attackInfo, reviewData)
+            st.session_state[cacheKey] = allImagesZipBytes
+        else:
+            allImagesZipBytes = st.session_state[cacheKey]
+        
+        if allImagesZipBytes is not None and len(allImagesZipBytes) > 0:
+            safeDisplayName = sanitizeFileComponent(displayName)
+            safeAttackName = sanitizeFileComponent(attackInfo.get("attackName", "attack"))
+            fileName = f"{safeDisplayName}_{safeAttackName}_all_images.zip"
+            
+            st.download_button(
+                "Download All Images",
+                data=allImagesZipBytes,
+                file_name=fileName,
+                mime="application/zip",
+                key=f"download_all_{attackInfo.get('attackID')}",
+                use_container_width=True,
+            )
+        else:
+            st.warning("Could not generate ZIP file.")
 
 
 # Specify Attack UI (huge wip, I was just testing out the dialog)
@@ -999,7 +1034,7 @@ def addAttack():
         case "Foolbox":
             libraryOptions = ("FGSM", "PGD") # Attacks offered by foolbox
         case "ART":
-            libraryOptions = ("FGSM", "PGD") # Attacks offered by ART
+            libraryOptions = ("FGSM", "PGD", "DeepFool") # Attacks offered by ART
 
     attackName = None
     if library : # Only let them actually pick this out if they already specified the library
@@ -1061,6 +1096,37 @@ def addAttack():
             "stepSize": float(stepSize),
             "iterations": int(iterations),
             "randomStart": bool(randomStart),
+        })
+    elif attackName == "DeepFool":
+        maxIterations = st.number_input(
+            "Max Iterations",
+            min_value=1,
+            max_value=1000,
+            value=100,
+            step=1,
+            help="Maximum number of iterations for DeepFool optimization."
+        )
+        epsilon = st.number_input(
+            "Epsilon",
+            min_value=1e-8,
+            max_value=0.1,
+            value=1e-6,
+            step=1e-7,
+            format="%.8f",
+            help="Small value used for gradient computation."
+        )
+        nbGrads = st.number_input(
+            "Number of Gradients",
+            min_value=1,
+            max_value=100,
+            value=10,
+            step=1,
+            help="Number of class gradients to use for attack."
+        )
+        attackParams.update({
+            "maxIterations": int(maxIterations),
+            "epsilon": float(epsilon),
+            "nbGrads": int(nbGrads),
         })
 
     if st.button("Submit") and library and attackName:
@@ -1158,14 +1224,20 @@ with st.sidebar:
                 )
 
             if selectedModelName and st.button("Load Model", key="load_model", use_container_width=True, disabled=attacks_running):
+                progressBar = st.progress(0.0, text=f"Preparing {selectedModelName}...")
+
+                def updateModelLoadProgress(fraction, text):
+                    progressBar.progress(fraction, text=text)
+
                 try:
-                    with st.spinner("Loading model; pretrained weights may be downloaded on first use..."):
-                        loadedModelInfo = modelUtils.loadModel(selectedModelName, selectedDataset)
+                    loadedModelInfo = modelUtils.loadModel(selectedModelName, selectedDataset, updateModelLoadProgress)
                     attackConfig.config["model"] = selectedModelName
                     attackConfig.saveConfig()
                 except (FileNotFoundError, OSError, RuntimeError, ValueError) as error:
+                    progressBar.empty()
                     st.error(str(error))
                 else:
+                    progressBar.empty()
                     st.session_state.loaded_model_info = loadedModelInfo
                     st.session_state.loadedModelName = selectedModelName
                     st.session_state.loadedModelDataset = selectedDataset
@@ -1312,7 +1384,7 @@ with st.sidebar:
 
 st.title("Attack List")
 
-col1, col2, col_status = st.columns([0.5, 0.5, 2])
+col1, col2 = st.columns([0.5, 0.5])
 
 with col1:
     if attackConfig.projectName and st.button("Add Attack", use_container_width=True, key="add_attack_btn", disabled=st.session_state.get("attacks_running", False)):
@@ -1355,79 +1427,73 @@ with col2:
             st.session_state.attacks_running = True
             st.rerun()
 
-# Status box on the right
-with col_status:
-    if st.session_state.get("attacks_running", False):
-        st.session_state.attacks_running = False
-        status_placeholder = st.empty()
-        runAttacksAndGenerateResults(status_placeholder)
+# Attack Configs
+st.divider()
+if len(attacks) > 0:
+    for attackInfo in attacks:
+        displayName = attackInfo.get('displayName', f"{attackInfo.get('attackLib', '')} {attackInfo.get('attackName', '')}")
+        
+        with st.container(border=True):
+            # Get execution time info upfront
+            timingEntries = st.session_state.get("attackResults", {}).get("attackTimings", {})
+            timingInfo = timingEntries.get(str(attackInfo.get("attackID"))) if isinstance(timingEntries, dict) else None
+            timingStatus = timingInfo.get("status") if isinstance(timingInfo, dict) else None
+            elapsedSeconds = timingInfo.get("executionTimeSeconds") if isinstance(timingInfo, dict) else None
+            
+            # Display name with execution time
+            if timingStatus == "completed" and isinstance(elapsedSeconds, (int, float)):
+                st.markdown(f"### {displayName} · ⏱️ {elapsedSeconds:.2f}s")
+            elif timingStatus == "failed":
+                st.markdown(f"### {displayName} · ❌ Failed")
+            else:
+                st.markdown(f"### {displayName}")
+            
+            # Main row: parameters expander and delete button
+            col_params, col_delete = st.columns([2, 0.5], gap="small")
+            
+            with col_params:
+                with st.expander("Details", expanded=False):
+                    st.markdown(f"**Library:** {attackInfo.get('attackLib', '')}")
+                    st.markdown(f"**Attack Name:** {attackInfo.get('attackName', '')}")
+                    attackParams = attackInfo.get("attackParams", {})
+                    if isinstance(attackParams, dict) and attackParams:
+                        for paramKey, paramValue in attackParams.items():
+                            label = formatAttackParamLabel(str(paramKey))
+                            st.markdown(f"- {label}: `{paramValue}`")
+                    else:
+                        st.caption("No parameters configured")
+                
+            
+            with col_delete:
+                if st.button(
+                    ":red[Delete Attack]",
+                    key=f"delete_{attackInfo['attackID']}",
+                    use_container_width=True,
+                    disabled=st.session_state.get("attacks_running", False),
+                ):
+                    attackConfig.deleteAttack(attackInfo["attackID"])
+                    clearEvaluationArtifacts()
+                    st.rerun()
+            
+            # Review images expander
+            canReview, reviewData, reviewDisabledReason = getAttackReviewAvailability(attackInfo)
+            
+            if canReview:
+                with st.expander("Review Generated Images", expanded=False):
+                    reviewGeneratedImagesDialog(attackInfo, reviewData)
+else:
+    st.text("You haven't added any attacks yet!")
 
-with st.container():
-    # Attack Configs
-    attackDisplay = st.container(height=500, border=False)
-    with attackDisplay:
-        if(len(attacks) > 0):
-            for rowStart in range(0, len(attacks), 6):
-                rowAttacks = attacks[rowStart:rowStart + 6]
-                attackColumns = st.columns(6, gap="medium")
-                for index, attackInfo in enumerate(rowAttacks):
-                    with attackColumns[index]:
-                        with st.container(border=True):
-                            displayName = attackInfo.get('displayName', f"{attackInfo.get('attackLib', '')} {attackInfo.get('attackName', '')}")
-                            st.markdown(f"### {displayName}")
-                            with st.container(height=260):
-                                st.markdown(f"**Library:** {attackInfo.get('attackLib', '')}")
-                                st.markdown(f"**Attack Name:** {attackInfo.get('attackName', '')}")
-                                st.markdown("**Parameters**")
+# Progress/Status box at the bottom
+st.divider()
+if st.session_state.get("attacks_running", False):
+    st.session_state.attacks_running = False
+    status_placeholder = st.empty()
+    runAttacksAndGenerateResults(status_placeholder)
 
-                                attackParams = attackInfo.get("attackParams", {})
-                                if isinstance(attackParams, dict) and attackParams:
-                                    for paramKey, paramValue in attackParams.items():
-                                        label = formatAttackParamLabel(str(paramKey))
-                                        st.markdown(f"- **{label}:** {paramValue}")
-                                else:
-                                    st.caption("No parameters configured")
+# Results will go here and some nice graphs :)
+results = st.session_state.get("attackResults")
 
-                                timingEntries = st.session_state.get("attackResults", {}).get("attackTimings", {})
-                                timingInfo = timingEntries.get(str(attackInfo.get("attackID"))) if isinstance(timingEntries, dict) else None
-                                if isinstance(timingInfo, dict):
-                                    timingStatus = timingInfo.get("status")
-                                    elapsedSeconds = timingInfo.get("executionTimeSeconds")
-                                    if timingStatus == "completed" and isinstance(elapsedSeconds, (int, float)):
-                                        st.caption(f"Execution Time: {elapsedSeconds:.2f} seconds")
-                                    elif timingStatus == "failed":
-                                        st.caption("Execution Time: Attack failed")
-
-                            canReview, reviewData, reviewDisabledReason = getAttackReviewAvailability(attackInfo)
-                            if st.button(
-                                "Review Generated Images",
-                                key=f"review_{attackInfo['attackID']}",
-                                use_container_width=True,
-                                disabled=st.session_state.get("attacks_running", False) or not canReview,
-                                help=reviewDisabledReason if not canReview else None,
-                            ):
-                                reviewGeneratedImagesDialog(attackInfo, reviewData)
-
-                            if st.button(
-                                ":red[Delete Attack]",
-                                key=f"delete_{attackInfo['attackID']}",
-                                use_container_width=True,
-                                disabled=st.session_state.get("attacks_running", False),
-                            ):
-                                attackConfig.deleteAttack(attackInfo["attackID"])
-                                clearEvaluationArtifacts()
-                                st.rerun()
-        else:
-            st.text(f"You haven't added any attacks yet!") #For when there's nothing
-
-    # Results will go here and some nice graphs :)
-    results = st.session_state.get("attackResults")
-    
-    if results:
-        attacks_list = results.get("attacks", [])
-        if attacks_list:
-            displayDonutResults(results)
-    
-    if results:
-        displayResults(results)
-        displayAttackExecutionTimes(results)
+if results:
+    graphUtils.displayResults(results)
+    graphUtils.displayAttackExecutionTimes(results)

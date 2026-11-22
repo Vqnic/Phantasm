@@ -12,7 +12,7 @@ from torchvision import transforms
 from torchvision.datasets import CIFAR10, CIFAR100, ImageFolder
 from torchvision.models import ResNet18_Weights
 
-import featuresUtils
+import utils.featuresUtils as featuresUtils
 
 CENTER_CROP_RATIO = 0.875
 

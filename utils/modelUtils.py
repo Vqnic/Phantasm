@@ -5,8 +5,8 @@ import torch
 import torch.nn as nn
 from torchvision import models as tvModels
 
-import featuresUtils
-import validationUtils
+import utils.featuresUtils as featuresUtils
+import utils.validationUtils as validationUtils
 
 DATA_PATH = featuresUtils.DATA_PATH
 
@@ -124,7 +124,7 @@ class Cifar10ResNet(nn.Module):
         return x
 
 
-def _buildSmallResnet18(spec):
+def _buildSmallResnet18(spec, _progressCallback=None):
     checkpointPath = os.path.join(DATA_PATH, spec["checkpoint"])
     expectedSha256 = str(spec.get("sha256", "")).upper()
     if not os.path.isfile(checkpointPath):
@@ -134,9 +134,13 @@ def _buildSmallResnet18(spec):
             raise ValueError("A checkpoint URL is required for a downloaded checkpoint")
         os.makedirs(os.path.dirname(checkpointPath), exist_ok=True)
         try:
+            if _progressCallback:
+                _progressCallback(0.0, f"Downloading model weights...")
             torch.hub.download_url_to_file(
                 spec["checkpoint_url"], checkpointPath, hash_prefix=expectedSha256.lower(), progress=False
             )
+            if _progressCallback:
+                _progressCallback(1.0, f"Extracting model weights...")
         except (OSError, RuntimeError, ValueError) as error:
             raise RuntimeError(f"Failed to download pretrained checkpoint: {error}") from error
     actualSha256 = validationUtils._computeSha256(checkpointPath)
@@ -163,7 +167,9 @@ def _buildSmallResnet18(spec):
     return model, actualSha256
 
 
-def _buildTorchvisionModel(spec):
+def _buildTorchvisionModel(spec, _progressCallback=None):
+    if _progressCallback:
+        _progressCallback(0.0, "Downloading model weights...")
     architecture, weights = featuresUtils._resolveTorchvisionWeights(spec)
     try:
         stateDict = weights.get_state_dict(
@@ -173,8 +179,14 @@ def _buildTorchvisionModel(spec):
             weights_only=True,
             progress=False,
         )
+        if _progressCallback:
+            _progressCallback(0.5, "Loading model architecture...")
         model = tvModels.get_model(architecture, weights=None, num_classes=int(spec["num_classes"]))
+        if _progressCallback:
+            _progressCallback(0.75, "Applying model weights...")
         model.load_state_dict(stateDict, strict=True)
+        if _progressCallback:
+            _progressCallback(1.0, "Model ready...")
     except Exception as error:
         raise RuntimeError(
             f"Failed to load the pretrained {architecture} weights: {error}"
@@ -182,7 +194,7 @@ def _buildTorchvisionModel(spec):
     return model, None
 
 
-def _buildRobustBenchModel(spec):
+def _buildRobustBenchModel(spec, _progressCallback=None):
     try:
         from robustbench.utils import load_model
     except ImportError as error:
@@ -191,12 +203,16 @@ def _buildRobustBenchModel(spec):
         ) from error
 
     try:
+        if _progressCallback:
+            _progressCallback(0.0, "Downloading RobustBench model...")
         model = load_model(
             model_name=spec["model_name"],
             dataset=spec["dataset"],
             threat_model=spec["threat_model"],
             model_dir=os.path.join(DATA_PATH, "pretrained_models", "robustbench"),
         )
+        if _progressCallback:
+            _progressCallback(1.0, "Model ready...")
     except (OSError, RuntimeError, ValueError, KeyError) as error:
         raise RuntimeError(
             f"Failed to load RobustBench model {spec['model_name']} for {spec['dataset']}: {error}"
@@ -212,13 +228,13 @@ _MODEL_BUILDERS = {
 
 
 @st.cache_resource(show_spinner=False)
-def loadModel(modelName, datasetName):
+def loadModel(modelName, datasetName, _progressCallback=None):
     spec = featuresUtils.getModelSpec(modelName, datasetName)
     builder = _MODEL_BUILDERS.get(spec["builder"])
     if builder is None:
         raise ValueError(f"Unknown model builder '{spec['builder']}' for {modelName} on {datasetName}")
 
-    model, checkpointSha256 = builder(spec)
+    model, checkpointSha256 = builder(spec, _progressCallback)
     model.eval()
 
     inputShape = tuple(int(value) for value in spec["input_shape"])

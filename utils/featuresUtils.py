@@ -4,7 +4,7 @@ from functools import lru_cache
 
 from torchvision import models as tvModels
 
-DATA_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
+DATA_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data")
 FEATURES_PATH = os.path.join(DATA_PATH, "features.json")
 
 _WEIGHTS_REQUIRED_KEYS = ("builder", "input_shape", "num_classes")
