@@ -228,13 +228,13 @@ _MODEL_BUILDERS = {
 
 
 @st.cache_resource(show_spinner=False)
-def loadModel(modelName, datasetName, _progressCallback=None):
+def _loadModelCached(modelName, datasetName):
     spec = featuresUtils.getModelSpec(modelName, datasetName)
     builder = _MODEL_BUILDERS.get(spec["builder"])
     if builder is None:
         raise ValueError(f"Unknown model builder '{spec['builder']}' for {modelName} on {datasetName}")
 
-    model, checkpointSha256 = builder(spec, _progressCallback)
+    model, checkpointSha256 = builder(spec, None)
     model.eval()
 
     inputShape = tuple(int(value) for value in spec["input_shape"])
@@ -255,3 +255,12 @@ def loadModel(modelName, datasetName, _progressCallback=None):
         "inputShape": inputShape,
         "normalization": featuresUtils.getNormalization(spec),
     }
+
+
+def loadModel(modelName, datasetName, _progressCallback=None):
+    if _progressCallback:
+        _progressCallback(0.0, f"Preparing {modelName}...")
+    result = _loadModelCached(modelName, datasetName)
+    if _progressCallback:
+        _progressCallback(1.0, f"Loaded {modelName}...")
+    return result
