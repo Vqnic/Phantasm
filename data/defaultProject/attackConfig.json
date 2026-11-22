@@ -1,0 +1,14 @@
+{
+    "model": "RESNET-18",
+    "attacks": [
+        {
+            "attackID": 5,
+            "attackLib": "ART",
+            "attackName": "FGSM",
+            "attackParams": {
+                "epsilon": 0.03
+            },
+            "displayName": "ART FGSM"
+        }
+    ]
+}

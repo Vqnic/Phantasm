@@ -1,0 +1,109 @@
+{
+    "supported_models": {
+        "RESNET-18": {
+            "description": "ResNet-18",
+            "weights_by_dataset": {
+                "ImageNetV2": {
+                    "builder": "torchvision",
+                    "architecture": "resnet18",
+                    "weights": "IMAGENET1K_V1"
+                },
+                "CIFAR-10": {
+                    "builder": "small_resnet18_no_maxpool",
+                    "checkpoint": "pretrained_models/resnet18_cifar10.bin",
+                    "checkpoint_url": "https://huggingface.co/edadaltocg/resnet18_cifar10/resolve/ccacbae365101b9bfa45e1f17f4acac30c2601b2/pytorch_model.bin",
+                    "sha256": "F656242526B567DBD46857276ACBCFCB4EE74A7F8A7AE5E56557B7E8FA5D914A",
+                    "mean": [0.4914, 0.4822, 0.4465],
+                    "std": [0.2023, 0.1994, 0.201],
+                    "input_shape": [3, 32, 32],
+                    "num_classes": 10
+                },
+                "CIFAR-100": {
+                    "builder": "small_resnet18_no_maxpool",
+                    "checkpoint": "pretrained_models/resnet18_cifar100.bin",
+                    "checkpoint_url": "https://huggingface.co/edadaltocg/resnet18_cifar100/resolve/9aafc08f99538685c54941ee8a54e942e5d8980e/pytorch_model.bin",
+                    "sha256": "F0B764AA8FD33CCEF5232E8D1DE9EAA481256E4E2BC129F980FDADF7E53D9758",
+                    "mean": [0.5071, 0.4867, 0.4408],
+                    "std": [0.2675, 0.2565, 0.2761],
+                    "input_shape": [3, 32, 32],
+                    "num_classes": 100
+                },
+                "SVHN": {
+                    "builder": "small_resnet18_no_maxpool",
+                    "checkpoint": "pretrained_models/resnet18_svhn.bin",
+                    "checkpoint_url": "https://huggingface.co/edadaltocg/resnet18_svhn/resolve/28bf8db2c4f1829fefd58d9fae811d57fe45b2d1/pytorch_model.bin",
+                    "sha256": "B2BDB072775845A515784EECBCE09DE9F610DB8AB04AB232BB158D39D05D3451",
+                    "mean": [0.4377, 0.4438, 0.4728],
+                    "std": [0.198, 0.201, 0.197],
+                    "input_shape": [3, 32, 32],
+                    "num_classes": 10
+                }
+            }
+        },
+        "REGNET-Y-400MF": {
+            "description": "RegNetY-400MF",
+            "weights_by_dataset": {
+                "ImageNetV2": {
+                    "builder": "torchvision",
+                    "architecture": "regnet_y_400mf",
+                    "weights": "IMAGENET1K_V2"
+                }
+            }
+        },
+        "REGNET-Y-800MF": {
+            "description": "RegNetY-800MF",
+            "weights_by_dataset": {
+                "ImageNetV2": {
+                    "builder": "torchvision",
+                    "architecture": "regnet_y_800mf",
+                    "weights": "IMAGENET1K_V2"
+                }
+            }
+        }
+    },
+    "supported_test_datasets": {
+        "CIFAR-10": {
+            "description": "CIFAR-10 dataset",
+            "loader": "cifar10",
+            "url": "https://www.cs.toronto.edu/~kriz/cifar-10-python.tar.gz",
+            "archive": "cifar-10-python.tar.gz",
+            "folder": "cifar-10-batches-py",
+            "shape": [3, 32, 32],
+            "classes": 10,
+            "count": 10000
+        },
+        "CIFAR-100": {
+            "description": "CIFAR-100 dataset",
+            "loader": "cifar100",
+            "url": "https://www.cs.toronto.edu/~kriz/cifar-100-python.tar.gz",
+            "archive": "cifar-100-python.tar.gz",
+            "folder": "cifar-100-python",
+            "shape": [3, 32, 32],
+            "classes": 100,
+            "count": 10000
+        },
+        "SVHN": {
+            "description": "SVHN (Street View House Numbers) test set",
+            "loader": "torchvision",
+            "torchvision_class": "SVHN",
+            "torchvision_kwargs": {"split": "test"},
+            "class_names": ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"],
+            "url": "http://ufldl.stanford.edu/housenumbers/test_32x32.mat",
+            "archive": "test_32x32.mat",
+            "folder": "test_32x32.mat",
+            "shape": [3, 32, 32],
+            "classes": 10,
+            "count": 26032
+        },
+        "ImageNetV2": {
+            "description": "ImageNetV2 dataset",
+            "loader": "imagenetv2",
+            "url": "https://huggingface.co/datasets/vaishaal/ImageNetV2/resolve/main/imagenetv2-matched-frequency.tar.gz",
+            "archive": "imagenetv2-matched-frequency.tar.gz",
+            "folder": "imagenetv2-matched-frequency-format-val",
+            "shape": [3, 64, 64],
+            "classes": 1000,
+            "count": 10000
+        }
+    }
+}

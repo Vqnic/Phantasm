@@ -36,7 +36,7 @@ class ConfigManager:
             if (
                 self.PROJECT_NAME_PATTERN.fullmatch(name)
                 and os.path.isdir(projectPath)
-                and os.path.isfile(os.path.join(projectPath, "settings.json"))
+                and os.path.isfile(os.path.join(projectPath, "attackConfig.json"))
             ):
                 projects.append(name)
         return sorted(projects, key=str.casefold)
@@ -47,11 +47,11 @@ class ConfigManager:
             return self._emptyConfig()
         self._validateProjectName(projectName)
 
-        settingsPath = os.path.join(self.dataPath, projectName, "settings.json")
-        with open(settingsPath, "r", encoding="utf-8") as file:
+        attacksPath = os.path.join(self.dataPath, projectName, "attackConfig.json")
+        with open(attacksPath, "r", encoding="utf-8") as file:
             config = json.load(file)
         if not isinstance(config, dict) or not isinstance(config.get("attacks"), list):
-            raise ValueError("Project settings must contain an attacks list")
+            raise ValueError("Project attacks must contain an attacks list")
         return config
 
     def selectProject(self, projectName):
@@ -77,7 +77,7 @@ class ConfigManager:
         try:
             os.mkdir(os.path.join(projectPath, "input_images"))
             os.mkdir(os.path.join(projectPath, "output_images"))
-            with open(os.path.join(projectPath, "settings.json"), "w", encoding="utf-8") as file:
+            with open(os.path.join(projectPath, "attackConfig.json"), "w", encoding="utf-8") as file:
                 json.dump(config, file, indent=4)
         except OSError:
             shutil.rmtree(projectPath)
@@ -104,27 +104,9 @@ class ConfigManager:
         if not isinstance(self.config, dict) or not isinstance(self.config.get("attacks"), list):
             raise ValueError("Config must contain an attacks list")
 
-        settingsPath = os.path.join(self.dataPath, self.projectName, "settings.json")
-        with open(settingsPath, "w", encoding="utf-8") as file:
+        attacksPath = os.path.join(self.dataPath, self.projectName, "attackConfig.json")
+        with open(attacksPath, "w", encoding="utf-8") as file:
             json.dump(self.config, file, indent=4)
-
-    def saveModel(self, fileName, modelBytes):
-        if self.projectName is None:
-            raise ValueError("Select a project before saving a model")
-
-        extension = os.path.splitext(fileName)[1].lower()
-        if extension not in {".pt", ".pth"}:
-            raise ValueError("PyTorch model files must use the .pt or .pth extension")
-        if not isinstance(modelBytes, bytes) or not modelBytes:
-            raise ValueError("The selected model file is empty")
-
-        projectPath = os.path.join(self.dataPath, self.projectName)
-        modelName = f"model{extension}"
-        modelPath = os.path.join(projectPath, modelName)
-        with open(modelPath, "wb") as file:
-            file.write(modelBytes)
-        self.config["model"] = modelName
-        return modelName
 
     def getAttacks(self):
         return self.config["attacks"]
