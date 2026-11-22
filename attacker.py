@@ -3,13 +3,14 @@ import numpy as np
 import time
 
 import art.attacks.evasion
+from art.attacks.evasion import DeepFool
 from art.estimators.classification import PyTorchClassifier
 from cleverhans.torch.attacks.fast_gradient_method import fast_gradient_method
 from cleverhans.torch.attacks.projected_gradient_descent import projected_gradient_descent
 import foolbox as fb
 
-import datasetUtils
-import modelUtils
+import utils.datasetUtils as datasetUtils
+import utils.modelUtils as modelUtils
 
 
 def tensorToNumpy(tensor):
@@ -175,6 +176,17 @@ def _runArtAttack(model, images, labels, attack, normalization=None, device="cpu
             max_iter=iterations,
             targeted=False,
             num_random_init=1 if randomStart else 0,
+        )
+        adversarialNumpy = artAttack.generate(imagesNumpy, y=labelsOneHot)
+    elif attackName == "DeepFool":
+        maxIterations = attackParams.get("maxIterations", 100)
+        epsilon = attackParams.get("epsilon", 1e-6)
+        nbGrads = attackParams.get("nbGrads", 10)
+        artAttack = DeepFool(
+            artModel,
+            max_iter=maxIterations,
+            epsilon=epsilon,
+            nb_grads=nbGrads,
         )
         adversarialNumpy = artAttack.generate(imagesNumpy, y=labelsOneHot)
     else:
@@ -455,5 +467,150 @@ def collectRetainedImagePairs(
     remainingSlots = maxPairs - len(retainedPairs)
     if remainingSlots > 0:
         retainedPairs.extend(fallbackPairs[:remainingSlots])
+
+    return retainedPairs
+
+
+def collectRetainedImagePairsWithDiskStorage(
+    model,
+    dataLoader,
+    adversarialExamples,
+    datasetIndices,
+    storageDir,
+    normalization=None,
+    device="cpu",
+    timingCollector=None,
+):
+    """
+    Retain ALL successful image pairs, saving them to disk instead of memory.
+    Returns metadata with file paths instead of image tensors.
+    
+    Priority:
+    1) Samples where clean prediction is correct and adversarial prediction is wrong.
+    2) Other evaluated samples, preserving order.
+    """
+    import os
+    from PIL import Image
+    
+    _syncIfCuda(device)
+    modelPreparationStart = time.perf_counter()
+    model = _prepareModel(model, normalization, device)
+    _syncIfCuda(device)
+    _addTiming(timingCollector, "modelPreparationSeconds", time.perf_counter() - modelPreparationStart)
+
+    os.makedirs(storageDir, exist_ok=True)
+    
+    successfulPairs = []
+    fallbackPairs = []
+    index = 0
+    dataIterator = iter(dataLoader)
+
+    if datasetIndices is None:
+        datasetIndices = []
+
+    with torch.no_grad():
+        while True:
+            fetchStart = time.perf_counter()
+            try:
+                images, labels = next(dataIterator)
+            except StopIteration:
+                break
+            _addTiming(timingCollector, "dataLoaderFetchSeconds", time.perf_counter() - fetchStart)
+
+            batchPrepStart = time.perf_counter()
+            batchSize = labels.size(0)
+            if index + batchSize > len(adversarialExamples):
+                _addTiming(timingCollector, "batchPreparationSeconds", time.perf_counter() - batchPrepStart)
+                break
+
+            imagesDevice = images.to(device)
+            labelsDevice = labels.to(device)
+            advBatch = adversarialExamples[index:index + batchSize].to(device)
+            _addTiming(timingCollector, "batchPreparationSeconds", time.perf_counter() - batchPrepStart)
+
+            _syncIfCuda(device)
+            cleanInferenceStart = time.perf_counter()
+            cleanPredictions = model(imagesDevice).argmax(dim=1)
+            _syncIfCuda(device)
+            _addTiming(
+                timingCollector,
+                "cleanModelInferenceSeconds",
+                time.perf_counter() - cleanInferenceStart,
+            )
+
+            _syncIfCuda(device)
+            adversarialInferenceStart = time.perf_counter()
+            adversarialPredictions = model(advBatch).argmax(dim=1)
+            _syncIfCuda(device)
+            _addTiming(
+                timingCollector,
+                "adversarialModelInferenceSeconds",
+                time.perf_counter() - adversarialInferenceStart,
+            )
+
+            retentionProcessingStart = time.perf_counter()
+            for sampleOffset in range(batchSize):
+                sampleIndex = index + sampleOffset
+                datasetIndex = (
+                    int(datasetIndices[sampleIndex])
+                    if sampleIndex < len(datasetIndices)
+                    else int(sampleIndex)
+                )
+
+                labelValue = int(labelsDevice[sampleOffset].item())
+                cleanPredictionValue = int(cleanPredictions[sampleOffset].item())
+                adversarialPredictionValue = int(adversarialPredictions[sampleOffset].item())
+                attackSucceeded = bool(
+                    cleanPredictionValue == labelValue
+                    and adversarialPredictionValue != labelValue
+                )
+
+                # Save images to disk
+                sampleId = f"{index + sampleOffset:06d}"
+                originalImagePath = os.path.join(storageDir, f"{sampleId}_original.png")
+                adversarialImagePath = os.path.join(storageDir, f"{sampleId}_adversarial.png")
+                
+                try:
+                    # Save original image
+                    origArray = images[sampleOffset].detach().cpu().clamp(0.0, 1.0).permute(1, 2, 0).numpy()
+                    origUint8 = (origArray * 255.0).round().clip(0, 255).astype("uint8")
+                    origImage = Image.fromarray(origUint8)
+                    origImage.save(originalImagePath)
+                    
+                    # Save adversarial image
+                    advArray = advBatch[sampleOffset].detach().cpu().clamp(0.0, 1.0).permute(1, 2, 0).numpy()
+                    advUint8 = (advArray * 255.0).round().clip(0, 255).astype("uint8")
+                    advImage = Image.fromarray(advUint8)
+                    advImage.save(adversarialImagePath)
+                except Exception as e:
+                    print(f"Error saving images for sample {sampleId}: {e}")
+                    continue
+
+                pairRecord = {
+                    "datasetIndex": datasetIndex,
+                    "label": labelValue,
+                    "cleanPrediction": cleanPredictionValue,
+                    "adversarialPrediction": adversarialPredictionValue,
+                    "attackSucceeded": attackSucceeded,
+                    "originalImagePath": originalImagePath,
+                    "adversarialImagePath": adversarialImagePath,
+                }
+
+                if attackSucceeded:
+                    successfulPairs.append(pairRecord)
+                else:
+                    fallbackPairs.append(pairRecord)
+            _addTiming(
+                timingCollector,
+                "imagePairRetentionProcessingSeconds",
+                time.perf_counter() - retentionProcessingStart,
+            )
+
+            index += batchSize
+
+    # Keep all successful pairs, then add fallback pairs if there are any
+    retainedPairs = successfulPairs
+    if len(fallbackPairs) > 0:
+        retainedPairs.extend(fallbackPairs)
 
     return retainedPairs
