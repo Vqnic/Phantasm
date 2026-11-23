@@ -1,8 +1,6 @@
-import hashlib
 import io
 import json
 import os
-import shutil
 import time
 import zipfile
 
@@ -15,7 +13,7 @@ from PIL import Image
 from torch.utils.data import DataLoader, Subset
 
 import attacker
-import configManager
+import storageManager
 from utils import datasetUtils
 from utils import featuresUtils
 from utils import modelUtils
@@ -39,7 +37,7 @@ st.markdown(
 )
 
 if "configManager" not in st.session_state:
-    st.session_state.configManager = configManager.ConfigManager()
+    st.session_state.configManager = storageManager.StorageManager()
 
 attackConfig = st.session_state.configManager
 
@@ -66,24 +64,6 @@ def formatAttackParamLabel(paramName):
     return readableName.strip().title() if readableName.strip() else str(paramName)
 
 
-def createAttackSignature(attackInfo):
-    signaturePayload = {
-        "attackLib": attackInfo.get("attackLib"),
-        "attackName": attackInfo.get("attackName"),
-        "attackParams": attackInfo.get("attackParams", {}),
-        "displayName": attackInfo.get("displayName"),
-    }
-    payloadText = json.dumps(signaturePayload, sort_keys=True, separators=(",", ":"), default=str)
-    return hashlib.sha256(payloadText.encode("utf-8")).hexdigest()
-
-
-def createDatasetIndicesSignature(datasetIndices):
-    if not isinstance(datasetIndices, list):
-        return ""
-    payloadText = json.dumps(datasetIndices, separators=(",", ":"))
-    return hashlib.sha256(payloadText.encode("utf-8")).hexdigest()
-
-
 def getCurrentEvaluationContext():
     datasetIndices = st.session_state.get("loadedDatasetIndices", [])
     return {
@@ -93,7 +73,7 @@ def getCurrentEvaluationContext():
         "testSizeOption": st.session_state.get("loadedTestSizeOption"),
         "dataLoaderNumWorkers": st.session_state.get("loadedDatasetNumWorkers"),
         "datasetCount": st.session_state.get("loadedDatasetCount", 0),
-        "datasetIndicesSignature": createDatasetIndicesSignature(datasetIndices),
+        "datasetIndicesSignature": attackConfig.createDatasetIndicesSignature(datasetIndices),
     }
 
 
@@ -101,15 +81,7 @@ def clearEvaluationArtifacts():
     st.session_state.pop("attackResults", None)
     st.session_state.pop("retainedAttackImages", None)
     # Clean up disk storage for attack images
-    cleanupAttackImages()
-
-
-def findAttackResultById(attackResults, attackID):
-    attacks = attackResults.get("attacks", []) if isinstance(attackResults, dict) else []
-    for result in attacks:
-        if result.get("attackID") == attackID:
-            return result
-    return None
+    attackConfig.cleanupAttackImages()
 
 
 def getAttackReviewAvailability(attackInfo):
@@ -123,11 +95,11 @@ def getAttackReviewAvailability(attackInfo):
         return False, None, "Results are stale for the current project."
 
     attackID = attackInfo.get("attackID")
-    resultEntry = findAttackResultById(attackResults, attackID)
+    resultEntry = attackConfig.findAttackResultById(attackResults, attackID)
     if resultEntry is None:
         return False, None, "This attack has not completed in the latest run."
 
-    expectedSignature = createAttackSignature(attackInfo)
+    expectedSignature = attackConfig.createAttackSignature(attackInfo)
     if resultEntry.get("attackSignature") != expectedSignature:
         return False, None, "This attack configuration changed. Run attacks again."
 
@@ -155,228 +127,6 @@ def getAttackReviewAvailability(attackInfo):
         return False, resultEntry, "No reviewable images are available for this attack yet."
 
     return True, retainedForAttack, None
-
-
-def getAttackImageStorageDir():
-    """Get the base directory for storing attack images."""
-    projectName = attackConfig.projectName
-    baseDir = os.path.join(os.getcwd(), "temp", "attack_images", projectName)
-    return baseDir
-
-
-def getAttackImageDir(attackID):
-    """Get the directory for a specific attack's images."""
-    baseDir = getAttackImageStorageDir()
-    attackDir = os.path.join(baseDir, str(attackID))
-    return attackDir
-
-
-def initializeAttackImageDir(attackID):
-    """Create the directory for storing attack images."""
-    attackDir = getAttackImageDir(attackID)
-    os.makedirs(attackDir, exist_ok=True)
-    return attackDir
-
-
-def saveTensorAsPng(tensor, filePath):
-    """Save a tensor as a PNG file and return the file path."""
-    try:
-        imageArray = tensor.detach().cpu().clamp(0.0, 1.0).permute(1, 2, 0).numpy()
-        imageUint8 = (imageArray * 255.0).round().clip(0, 255).astype("uint8")
-        image = Image.fromarray(imageUint8)
-        image.save(filePath)
-        return filePath
-    except Exception as e:
-        print(f"Error saving PNG: {e}")
-        return None
-
-
-def loadPngAsTensor(filePath):
-    """Load a PNG file as a tensor."""
-    try:
-        image = Image.open(filePath)
-        imageArray = np.array(image, dtype=np.float32) / 255.0
-        tensor = torch.from_numpy(imageArray).permute(2, 0, 1)
-        return tensor
-    except Exception as e:
-        print(f"Error loading PNG: {e}")
-        return None
-
-
-def cleanupAttackImages(attackID=None):
-    """Clean up stored attack images. If attackID is None, clean all."""
-    baseDir = getAttackImageStorageDir()
-    if attackID is None:
-        # Clean all images for the project
-        if os.path.exists(baseDir):
-            try:
-                shutil.rmtree(baseDir)
-            except Exception as e:
-                print(f"Error cleaning up attack images: {e}")
-    else:
-        # Clean images for a specific attack
-        attackDir = getAttackImageDir(attackID)
-        if os.path.exists(attackDir):
-            try:
-                shutil.rmtree(attackDir)
-            except Exception as e:
-                print(f"Error cleaning up attack images for {attackID}: {e}")
-
-
-
-def generateAttackImagesZip(attackInfo, reviewData):
-    """Generate a ZIP file containing all retained images for an attack."""
-    if not isinstance(reviewData, dict):
-        return None
-    
-    retainedPairs = reviewData.get("pairs", [])
-    if not isinstance(retainedPairs, list) or len(retainedPairs) == 0:
-        return None
-    
-    datasetClassNames = st.session_state.get("loadedDatasetClassNames") or []
-    
-    def sanitizeFileComponent(value):
-        text = str(value)
-        allowed = []
-        for char in text:
-            if char.isalnum() or char in ("-", "_"):
-                allowed.append(char)
-            elif char in (" ", "."):
-                allowed.append("_")
-        sanitized = "".join(allowed).strip("_")
-        return sanitized or "attack"
-    
-    def loadPngAsBytes(filePath):
-        try:
-            with open(filePath, "rb") as f:
-                return f.read()
-        except Exception:
-            return None
-    
-    displayName = attackInfo.get("displayName", f"{attackInfo.get('attackLib', '')} {attackInfo.get('attackName', '')}")
-    safeAttackName = sanitizeFileComponent(attackInfo.get("attackName", "attack"))
-    safeDisplayName = sanitizeFileComponent(displayName)
-    
-    zipBuffer = io.BytesIO()
-    imageCount = 0
-    
-    with zipfile.ZipFile(zipBuffer, mode="w", compression=zipfile.ZIP_DEFLATED) as zipFile:
-        # Create a summary file with metadata
-        summaryLines = [
-            f"Attack Export Summary",
-            f"=====================",
-            f"",
-            f"Display Name: {displayName}",
-            f"Library: {attackInfo.get('attackLib', '')}",
-            f"Attack Name: {attackInfo.get('attackName', '')}",
-            f"Attack ID: {attackInfo.get('attackID', '')}",
-            f"",
-            f"Parameters:",
-        ]
-        
-        attackParams = attackInfo.get("attackParams", {})
-        if isinstance(attackParams, dict) and attackParams:
-            for paramKey, paramValue in attackParams.items():
-                summaryLines.append(f"  {paramKey}: {paramValue}")
-        else:
-            summaryLines.append("  None")
-        
-        summaryLines.extend([
-            f"",
-            f"Total Image Pairs: {len(retainedPairs)}",
-            f"",
-            f"Images:",
-        ])
-        
-        # Add all image pairs
-        for sampleIndex, pair in enumerate(retainedPairs):
-            originalImagePath = pair.get("originalImagePath")
-            adversarialImagePath = pair.get("adversarialImagePath")
-            
-            # Try disk-based paths first, fall back to in-memory tensors
-            if originalImagePath and adversarialImagePath:
-                originalPngBytes = loadPngAsBytes(originalImagePath)
-                adversarialPngBytes = loadPngAsBytes(adversarialImagePath)
-            else:
-                # Backward compatibility: load from in-memory tensors
-                originalImage = pair.get("originalImage")
-                adversarialImage = pair.get("adversarialImage")
-                
-                if isinstance(originalImage, torch.Tensor) and isinstance(adversarialImage, torch.Tensor):
-                    try:
-                        origArray = originalImage.detach().cpu().clamp(0.0, 1.0).permute(1, 2, 0).numpy()
-                        origUint8 = (origArray * 255.0).round().clip(0, 255).astype("uint8")
-                        origImage = Image.fromarray(origUint8)
-                        origBuffer = io.BytesIO()
-                        origImage.save(origBuffer, format="PNG")
-                        originalPngBytes = origBuffer.getvalue()
-                        
-                        advArray = adversarialImage.detach().cpu().clamp(0.0, 1.0).permute(1, 2, 0).numpy()
-                        advUint8 = (advArray * 255.0).round().clip(0, 255).astype("uint8")
-                        advImage = Image.fromarray(advUint8)
-                        advBuffer = io.BytesIO()
-                        advImage.save(advBuffer, format="PNG")
-                        adversarialPngBytes = advBuffer.getvalue()
-                    except Exception:
-                        continue
-                else:
-                    continue
-            
-            if originalPngBytes is None or adversarialPngBytes is None:
-                continue
-            
-            groundTruth = int(pair.get("label", -1))
-            cleanPrediction = int(pair.get("cleanPrediction", -1))
-            adversarialPrediction = int(pair.get("adversarialPrediction", -1))
-            datasetIndex = pair.get("datasetIndex", "?")
-            attackSucceeded = bool(pair.get("attackSucceeded"))
-            
-            def className(classIndex):
-                if 0 <= classIndex < len(datasetClassNames):
-                    return datasetClassNames[classIndex]
-                return f"Unknown ({classIndex})"
-            
-            safeDatasetIndex = sanitizeFileComponent(datasetIndex)
-            fileStem = f"sample_{sampleIndex+1:04d}_idx{safeDatasetIndex}"
-            
-            # Add images
-            zipFile.writestr(f"images/{fileStem}_original.png", originalPngBytes)
-            zipFile.writestr(f"images/{fileStem}_adversarial.png", adversarialPngBytes)
-            
-            # Add metadata for this pair
-            pairMetadata = {
-                "sampleIndex": sampleIndex + 1,
-                "datasetIndex": datasetIndex,
-                "groundTruth": {
-                    "index": groundTruth,
-                    "name": className(groundTruth),
-                },
-                "cleanPrediction": {
-                    "index": cleanPrediction,
-                    "name": className(cleanPrediction),
-                },
-                "adversarialPrediction": {
-                    "index": adversarialPrediction,
-                    "name": className(adversarialPrediction),
-                },
-                "attackSucceeded": attackSucceeded,
-            }
-            zipFile.writestr(f"metadata/{fileStem}_metadata.json", json.dumps(pairMetadata, indent=2))
-            
-            # Update summary
-            summaryLines.append(
-                f"  {sampleIndex+1}. Dataset #{datasetIndex} - {'Success' if attackSucceeded else 'Not successful'}"
-            )
-            imageCount += 1
-        
-        # Write summary to ZIP
-        zipFile.writestr("SUMMARY.txt", "\n".join(summaryLines))
-    
-    if imageCount == 0:
-        return None
-    
-    zipBuffer.seek(0)
-    return zipBuffer.getvalue()
 
 
 def createSelectedTestLoader(fullDataset, referenceLoader, testSizeOption):
@@ -554,7 +304,7 @@ def runAttacksAndGenerateResults(status_placeholder):
                         retentionFunctionStart = time.perf_counter()
                         
                         # Initialize storage directory for this attack
-                        attackImageDir = initializeAttackImageDir(attack["attackID"])
+                        attackImageDir = attackConfig.initializeAttackImageDir(attack["attackID"])
                         
                         # Use disk-based storage to retain ALL images
                         retainedPairs = attacker.collectRetainedImagePairsWithDiskStorage(
@@ -578,7 +328,7 @@ def runAttacksAndGenerateResults(status_placeholder):
 
                         retainedImageCollections["byAttackID"][str(attack["attackID"])] = {
                             "attackID": attack["attackID"],
-                            "attackSignature": createAttackSignature(attack),
+                            "attackSignature": attackConfig.createAttackSignature(attack),
                             "pairs": retainedPairs,
                             "retainedCount": len(retainedPairs),
                         }
@@ -586,7 +336,7 @@ def runAttacksAndGenerateResults(status_placeholder):
                         orchestrationStart = time.perf_counter()
                         results["attacks"].append({
                             "attackID": attack["attackID"],
-                            "attackSignature": createAttackSignature(attack),
+                            "attackSignature": attackConfig.createAttackSignature(attack),
                             "attackLib": attack["attackLib"],
                             "attackName": attack["attackName"],
                             "displayName": attack.get("displayName"),
@@ -931,7 +681,7 @@ def reviewGeneratedImagesDialog(attackInfo, reviewData=None):
         # Export all images button with caching
         cacheKey = f"export_all_zip_{attackInfo.get('attackID')}"
         if cacheKey not in st.session_state:
-            allImagesZipBytes = generateAttackImagesZip(attackInfo, reviewData)
+            allImagesZipBytes = attackConfig.generateAttackImagesZip(attackInfo, reviewData, datasetClassNames)
             st.session_state[cacheKey] = allImagesZipBytes
         else:
             allImagesZipBytes = st.session_state[cacheKey]
@@ -1196,7 +946,6 @@ with st.sidebar:
                     st.session_state.modelNormalization = loadedModelInfo["normalization"]
                     clearEvaluationArtifacts()
                     st.toast(f":green[Loaded {selectedModelName} ({selectedDataset} weights) on CPU.]", icon="✅", duration=2)
-                    st.rerun()
 
             loadedModelInfo = st.session_state.get("loaded_model_info")
             if loadedModelInfo and st.session_state.get("loadedModelName") == currentModel:

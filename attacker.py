@@ -13,14 +13,6 @@ import utils.datasetUtils as datasetUtils
 import utils.modelUtils as modelUtils
 
 
-def tensorToNumpy(tensor):
-    return tensor.detach().cpu().numpy()
-
-
-def numpyToTensor(array, device="cpu"):
-    return torch.from_numpy(array).to(device)
-
-
 def _prepareModel(model, normalization, device):
     # Wrap the model so it accepts [0, 1] inputs, move it to the device and set eval mode.
     if normalization:
@@ -141,8 +133,8 @@ def _runArtAttack(model, images, labels, attack, normalization=None, device="cpu
     attackName = attack["attackName"]
     attackParams = attack.get("attackParams", {})
     
-    imagesNumpy = tensorToNumpy(images)
-    labelsNumpy = tensorToNumpy(labels).astype(np.int64, copy=False)
+    imagesNumpy = images.detach().cpu().numpy()  #tensorToNumpy
+    labelsNumpy = labels.detach().cpu().numpy().astype(np.int64, copy=False)  #tensorToNumpy
     
     inputShape = tuple(images.shape[1:])
     with torch.no_grad():
@@ -192,7 +184,7 @@ def _runArtAttack(model, images, labels, attack, normalization=None, device="cpu
     else:
         raise ValueError(f"Unknown ART attack: {attackName}")
     
-    adversarialExamples = numpyToTensor(adversarialNumpy, device)
+    adversarialExamples = torch.from_numpy(adversarialNumpy).to(device)  #numpy to tensor
     return adversarialExamples
 
 
