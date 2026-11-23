@@ -721,55 +721,6 @@ def runAttacksAndGenerateResults(status_placeholder):
     except Exception as error:
         st.error(f"Error during attack execution: {str(error)}")
 
-
-def buildDonutFigure(results):
-    # One row of donuts: baseline (clean) plus one donut per attack.
-    cleanAccuracy = results.get("cleanAccuracy", 0)
-    attacks = results.get("attacks", [])
-    
-    if not attacks:
-        return None
-    
-    # Use total samples from first attack to infer clean accuracy metrics
-    total = attacks[0].get("total", 1)
-    cleanCorrect = int(cleanAccuracy * total)
-    
-    panels = [("Baseline (Clean)", cleanCorrect, total)]
-    panels += [
-        (a.get("displayName", f"{a['attackLib']}<br>{a['attackName']}"), a["advCorrect"], a["total"]) for a in attacks
-    ]
-
-    num_donuts = len(panels)
-    donut_width = max(0.08, 0.9 / num_donuts)
-    gap = 0.01
-    fig = go.Figure()
-    annotations = []
-    for index, (title, correct, total) in enumerate(panels):
-        start = index * (donut_width + gap)
-        fig.add_trace(
-            go.Pie(
-                labels=["Classified", "Misclassified"],
-                values=[correct, total - correct],
-                hole=0.65,
-                marker=dict(colors=["#22c55e", "#ef4444"]),
-                sort=False,
-                domain=dict(x=[start, start + donut_width], y=[0.2, 0.8]),
-                textinfo="percent",
-                showlegend=index == 0,
-                hovertemplate="<b>%{label}</b><br>%{value} samples (%{percent})<extra></extra>",
-            )
-        )
-        annotations.append(
-            dict(text=title, x=start + donut_width / 2, y=0.05, showarrow=False, font=dict(size=11), xanchor="center", yanchor="top")
-        )
-    fig.update_layout(
-        annotations=annotations,
-        margin=dict(t=15, b=50, l=0, r=15),
-        height=280,
-    )
-    return fig
-
-
 def addProjectDialog():
     with st.form("add_project_form", clear_on_submit=True):
         projectName = st.text_input("Project name")
