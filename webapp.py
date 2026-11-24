@@ -733,7 +733,7 @@ def addAttack():
         #case "AutoAttack":
         #    libraryOptions = ("example attack", "example attack") # Attacks offered by autoattack
         case "Foolbox":
-            libraryOptions = ("FGSM", "PGD") # Attacks offered by foolbox
+            libraryOptions = ("FGSM", "PGD", "LinfDeepFool", "L2PGD", "BoundaryAttack") # Attacks offered by foolbox
         case "ART":
             libraryOptions = ("FGSM", "PGD", "APGD", "SquareAttack", "CarliniL2", "DeepFool") # Attacks offered by ART
 
@@ -797,6 +797,165 @@ def addAttack():
             "stepSize": float(stepSize),
             "iterations": int(iterations),
             "randomStart": bool(randomStart),
+        })
+    elif attackName == "LinfDeepFool":
+        epsilon = st.number_input(
+            "Epsilon",
+            min_value=0.0001,
+            max_value=1.0,
+            value=0.03,
+            step=0.001,
+            format="%.4f",
+            help="L-inf perturbation budget used by Foolbox LinfDeepFool."
+        )
+        steps = st.number_input(
+            "Steps",
+            min_value=1,
+            max_value=1000,
+            value=50,
+            step=1,
+            help="Maximum number of DeepFool refinement steps."
+        )
+        candidates = st.number_input(
+            "Candidates",
+            min_value=1,
+            max_value=1000,
+            value=10,
+            step=1,
+            help="Number of candidate classes considered per step."
+        )
+        overshoot = st.number_input(
+            "Overshoot",
+            min_value=0.0,
+            max_value=1.0,
+            value=0.02,
+            step=0.001,
+            format="%.4f",
+            help="DeepFool overshoot factor."
+        )
+        attackParams.update({
+            "epsilon": float(epsilon),
+            "steps": int(steps),
+            "candidates": int(candidates),
+            "overshoot": float(overshoot),
+        })
+    elif attackName == "L2PGD":
+        epsilon = st.number_input(
+            "Epsilon (L2 Budget)",
+            min_value=0.0001,
+            max_value=10.0,
+            value=0.03,
+            step=0.001,
+            format="%.4f",
+            help="L2 perturbation budget for Foolbox L2 PGD."
+        )
+        stepSize = st.number_input(
+            "Step Size",
+            min_value=0.0001,
+            max_value=1.0,
+            value=0.01,
+            step=0.001,
+            format="%.4f",
+            help="Absolute L2 step size used in each iteration."
+        )
+        iterations = st.number_input(
+            "Iterations",
+            min_value=1,
+            max_value=1000,
+            value=40,
+            step=1,
+            help="Number of L2 PGD optimization steps."
+        )
+        randomStart = st.toggle(
+            "Random Start",
+            value=True,
+            help="Start from a random point inside the L2 ball."
+        )
+        attackParams.update({
+            "epsilon": float(epsilon),
+            "stepSize": float(stepSize),
+            "iterations": int(iterations),
+            "randomStart": bool(randomStart),
+        })
+    elif attackName == "BoundaryAttack":
+        epsilon = st.number_input(
+            "Epsilon",
+            min_value=0.0001,
+            max_value=1.0,
+            value=0.03,
+            step=0.001,
+            format="%.4f",
+            help="L-inf budget used when evaluating Boundary Attack outputs."
+        )
+        steps = st.number_input(
+            "Steps",
+            min_value=1,
+            max_value=100000,
+            value=50,
+            step=1,
+            help="Number of Boundary Attack optimization steps."
+        )
+        sphericalStep = st.number_input(
+            "Spherical Step",
+            min_value=0.000001,
+            max_value=1.0,
+            value=0.01,
+            step=0.001,
+            format="%.6f",
+            help="Step size for orthogonal boundary exploration."
+        )
+        sourceStep = st.number_input(
+            "Source Step",
+            min_value=0.000001,
+            max_value=1.0,
+            value=0.01,
+            step=0.001,
+            format="%.6f",
+            help="Step size toward the source sample."
+        )
+        sourceStepConvergence = st.number_input(
+            "Source Step Convergence",
+            min_value=0.000000001,
+            max_value=0.01,
+            value=0.0000001,
+            step=0.0000001,
+            format="%.9f",
+            help="Convergence threshold for reducing source step."
+        )
+        stepAdaptation = st.number_input(
+            "Step Adaptation",
+            min_value=1.0,
+            max_value=10.0,
+            value=1.5,
+            step=0.1,
+            format="%.2f",
+            help="Multiplicative adaptation factor for boundary/source steps."
+        )
+        initDirections = st.number_input(
+            "Initialization Directions",
+            min_value=1,
+            max_value=10000,
+            value=25,
+            step=1,
+            help="Directions sampled by blended-noise initialization attack."
+        )
+        initSteps = st.number_input(
+            "Initialization Steps",
+            min_value=1,
+            max_value=10000,
+            value=25,
+            step=1,
+            help="Binary/linear search steps used to find initial adversarials."
+        )
+        attackParams.update({
+            "epsilon": float(epsilon),
+            "steps": int(steps),
+            "sphericalStep": float(sphericalStep),
+            "sourceStep": float(sourceStep),
+            "sourceStepConvergence": float(sourceStepConvergence),
+            "stepAdaptation": float(stepAdaptation),
+            "initDirections": int(initDirections),
+            "initSteps": int(initSteps),
         })
     elif attackName == "APGD":
         epsilon = st.number_input(

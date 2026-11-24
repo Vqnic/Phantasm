@@ -123,8 +123,148 @@ def _runFoolboxAttack(model, images, labels, attack, normalization=None, device=
             random_start=randomStart,
         )
         adversarialExamples, _, _ = fbAttack(fbModel, images, labels, epsilons=epsilon)
+    elif attackName == "LinfDeepFool":
+        steps = attackParams.get("steps", 50)
+        candidates = attackParams.get("candidates", 10)
+        overshoot = attackParams.get("overshoot", 0.02)
+        fbAttack = fb.attacks.LinfDeepFoolAttack(
+            steps=steps,
+            candidates=candidates,
+            overshoot=overshoot,
+        )
+        rawAdversarial, clippedAdversarial, _ = fbAttack(fbModel, images, labels, epsilons=epsilon)
+        adversarialExamples = clippedAdversarial if clippedAdversarial is not None else rawAdversarial
+    elif attackName == "L2PGD":
+        stepSize = attackParams.get("stepSize", 0.01)
+        iterations = attackParams.get("iterations", 40)
+        randomStart = bool(attackParams.get("randomStart", True))
+        fbAttack = fb.attacks.L2ProjectedGradientDescentAttack(
+            abs_stepsize=stepSize,
+            steps=iterations,
+            random_start=randomStart,
+        )
+        rawAdversarial, clippedAdversarial, _ = fbAttack(fbModel, images, labels, epsilons=epsilon)
+        adversarialExamples = clippedAdversarial if clippedAdversarial is not None else rawAdversarial
+    elif attackName == "BoundaryAttack":
+        steps = int(attackParams.get("steps", 50))
+        sphericalStep = float(attackParams.get("sphericalStep", 0.01))
+        sourceStep = float(attackParams.get("sourceStep", 0.01))
+        sourceStepConvergence = float(attackParams.get("sourceStepConvergence", 1e-7))
+        stepAdaptation = float(attackParams.get("stepAdaptation", 1.5))
+        initDirections = int(attackParams.get("initDirections", 25))
+        initSteps = int(attackParams.get("initSteps", 25))
+
+        initAttack = fb.attacks.LinearSearchBlendedUniformNoiseAttack(
+            directions=initDirections,
+            steps=initSteps,
+        )
+
+        batchSize = int(images.shape[0])
+        validInitMask = torch.zeros(batchSize, dtype=torch.bool, device=images.device)
+        startingPoints = images.clone()
+
+        batchInitException = None
+        try:
+            initRawAdversarial, initClippedAdversarial, initIsAdversarial = initAttack(
+                fbModel,
+                images,
+                labels,
+                epsilons=None,
+            )
+            batchStartingPoints = initClippedAdversarial if initClippedAdversarial is not None else initRawAdversarial
+            if isinstance(batchStartingPoints, torch.Tensor) and batchStartingPoints.ndim >= 5 and batchStartingPoints.shape[0] == 1:
+                batchStartingPoints = batchStartingPoints[0]
+            if batchStartingPoints is None or not isinstance(batchStartingPoints, torch.Tensor):
+                raise ValueError("BoundaryAttack initialization failed: no starting adversarial examples were produced.")
+            if batchStartingPoints.shape != images.shape:
+                raise ValueError("BoundaryAttack initialization returned unexpected starting-point tensor shape.")
+
+            initSuccessTensor = torch.as_tensor(initIsAdversarial, device=images.device).reshape(-1).bool()
+            if initSuccessTensor.numel() != batchSize:
+                raise ValueError("BoundaryAttack initialization returned mismatched success-mask shape.")
+
+            with torch.no_grad():
+                startPredictions = model(batchStartingPoints).argmax(dim=1)
+            genuinelyAdversarialMask = startPredictions.ne(labels)
+            validInitMask = initSuccessTensor & genuinelyAdversarialMask
+            startingPoints = batchStartingPoints
+        except Exception as e:
+            batchInitException = e
+            for idx in range(batchSize):
+                imageItem = images[idx : idx + 1]
+                labelItem = labels[idx : idx + 1]
+                try:
+                    itemRawAdversarial, itemClippedAdversarial, itemIsAdversarial = initAttack(
+                        fbModel,
+                        imageItem,
+                        labelItem,
+                        epsilons=None,
+                    )
+                    itemStart = itemClippedAdversarial if itemClippedAdversarial is not None else itemRawAdversarial
+                    if isinstance(itemStart, torch.Tensor) and itemStart.ndim >= 5 and itemStart.shape[0] == 1:
+                        itemStart = itemStart[0]
+                    if itemStart is None or not isinstance(itemStart, torch.Tensor):
+                        continue
+                    if itemStart.ndim == imageItem.ndim - 1:
+                        itemStart = itemStart.unsqueeze(0)
+                    if itemStart.shape != imageItem.shape:
+                        continue
+
+                    initSucceeded = bool(torch.as_tensor(itemIsAdversarial).reshape(-1).bool().any().item())
+                    with torch.no_grad():
+                        itemPrediction = model(itemStart).argmax(dim=1)
+                    isGenuineAdversarial = bool(itemPrediction.ne(labelItem).item())
+                    if initSucceeded and isGenuineAdversarial:
+                        validInitMask[idx] = True
+                        startingPoints[idx : idx + 1] = itemStart
+                except Exception:
+                    continue
+
+        initFailureCount = int((~validInitMask).sum().item())
+        if initFailureCount > 0:
+            if batchInitException is not None:
+                print(
+                    f"BoundaryAttack batch initialization fallback triggered: {batchInitException}. "
+                    f"Initialization failed for {initFailureCount}/{batchSize} samples in this batch; "
+                    "failed samples were kept unchanged."
+                )
+            else:
+                print(
+                    f"BoundaryAttack initialization failed for {initFailureCount}/{batchSize} samples in this batch; "
+                    "failed samples were kept unchanged."
+                )
+
+        fbAttack = fb.attacks.BoundaryAttack(
+            init_attack=initAttack,
+            steps=steps,
+            spherical_step=sphericalStep,
+            source_step=sourceStep,
+            source_step_convergance=sourceStepConvergence,
+            step_adaptation=stepAdaptation,
+        )
+        adversarialExamples = images.clone()
+        if bool(validInitMask.any().item()):
+            validIndices = validInitMask.nonzero(as_tuple=False).squeeze(1)
+            validImages = images.index_select(0, validIndices)
+            validLabels = labels.index_select(0, validIndices)
+            validStartingPoints = startingPoints.index_select(0, validIndices)
+
+            rawAdversarial, clippedAdversarial, _ = fbAttack(
+                fbModel,
+                validImages,
+                validLabels,
+                epsilons=epsilon,
+                starting_points=validStartingPoints,
+            )
+            validAdversarial = clippedAdversarial if clippedAdversarial is not None else rawAdversarial
+            if isinstance(validAdversarial, torch.Tensor) and validAdversarial.ndim >= 5 and validAdversarial.shape[0] == 1:
+                validAdversarial = validAdversarial[0]
+            adversarialExamples.index_copy_(0, validIndices, validAdversarial)
     else:
         raise ValueError(f"Unknown Foolbox attack: {attackName}")
+
+    if isinstance(adversarialExamples, torch.Tensor) and adversarialExamples.ndim >= 5 and adversarialExamples.shape[0] == 1:
+        adversarialExamples = adversarialExamples[0]
     
     return adversarialExamples
 
