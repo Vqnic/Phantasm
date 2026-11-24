@@ -735,7 +735,7 @@ def addAttack():
         case "Foolbox":
             libraryOptions = ("FGSM", "PGD") # Attacks offered by foolbox
         case "ART":
-            libraryOptions = ("FGSM", "PGD", "DeepFool") # Attacks offered by ART
+            libraryOptions = ("FGSM", "PGD", "APGD", "SquareAttack", "CarliniL2", "DeepFool") # Attacks offered by ART
 
     attackName = None
     if library : # Only let them actually pick this out if they already specified the library
@@ -797,6 +797,138 @@ def addAttack():
             "stepSize": float(stepSize),
             "iterations": int(iterations),
             "randomStart": bool(randomStart),
+        })
+    elif attackName == "APGD":
+        epsilon = st.number_input(
+            "Epsilon",
+            min_value=0.0001,
+            max_value=1.0,
+            value=0.03,
+            step=0.001,
+            format="%.4f",
+            help="Maximum perturbation magnitude for Auto-PGD."
+        )
+        stepSize = st.number_input(
+            "Step Size",
+            min_value=0.0001,
+            max_value=1.0,
+            value=0.01,
+            step=0.001,
+            format="%.4f",
+            help="Step size used in each Auto-PGD iteration."
+        )
+        iterations = st.number_input(
+            "Iterations",
+            min_value=1,
+            max_value=1000,
+            value=40,
+            step=1,
+            help="Number of Auto-PGD optimization steps."
+        )
+        randomStart = st.toggle(
+            "Random Start",
+            value=True,
+            help="Use random initialization for Auto-PGD."
+        )
+        if stepSize > epsilon:
+            st.warning("Step Size is larger than Epsilon. Consider using a smaller Step Size.")
+        attackParams.update({
+            "epsilon": float(epsilon),
+            "stepSize": float(stepSize),
+            "iterations": int(iterations),
+            "randomStart": bool(randomStart),
+        })
+    elif attackName == "SquareAttack":
+        epsilon = st.number_input(
+            "Epsilon",
+            min_value=0.0001,
+            max_value=1.0,
+            value=0.03,
+            step=0.001,
+            format="%.4f",
+            help="Maximum perturbation magnitude for Square Attack (L-inf)."
+        )
+        maxIterations = st.number_input(
+            "Max Iterations",
+            min_value=1,
+            max_value=10000,
+            value=100,
+            step=1,
+            help="Maximum number of optimization iterations."
+        )
+        pInit = st.number_input(
+            "Initial p",
+            min_value=0.0001,
+            max_value=1.0,
+            value=0.8,
+            step=0.01,
+            format="%.4f",
+            help="Initial fraction of pixels to perturb."
+        )
+        restarts = st.number_input(
+            "Restarts",
+            min_value=1,
+            max_value=50,
+            value=1,
+            step=1,
+            help="Number of random restarts."
+        )
+        attackParams.update({
+            "epsilon": float(epsilon),
+            "maxIterations": int(maxIterations),
+            "pInit": float(pInit),
+            "restarts": int(restarts),
+        })
+    elif attackName == "CarliniL2":
+        confidence = st.number_input(
+            "Confidence",
+            min_value=0.0,
+            max_value=100.0,
+            value=0.0,
+            step=0.1,
+            format="%.2f",
+            help="Confidence margin for the C&W L2 objective."
+        )
+        learningRate = st.number_input(
+            "Learning Rate",
+            min_value=0.00001,
+            max_value=1.0,
+            value=0.01,
+            step=0.001,
+            format="%.5f",
+            help="Optimizer learning rate for C&W L2."
+        )
+        maxIterations = st.number_input(
+            "Max Iterations",
+            min_value=1,
+            max_value=10000,
+            value=10,
+            step=1,
+            help="Maximum number of optimization iterations."
+        )
+        binarySearchSteps = st.number_input(
+            "Binary Search Steps",
+            min_value=1,
+            max_value=100,
+            value=10,
+            step=1,
+            help="Number of binary search steps for constant tuning."
+        )
+        initialConst = st.number_input(
+            "Initial Constant",
+            min_value=0.000001,
+            max_value=100.0,
+            value=0.01,
+            step=0.001,
+            format="%.6f",
+            help="Initial trade-off constant for C&W L2 optimization."
+        )
+        attackParams.update({
+            "confidence": float(confidence),
+            "learningRate": float(learningRate),
+            "maxIterations": int(maxIterations),
+            "binarySearchSteps": int(binarySearchSteps),
+            "initialConst": float(initialConst),
         })
     elif attackName == "DeepFool":
         maxIterations = st.number_input(

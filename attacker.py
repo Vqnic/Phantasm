@@ -170,6 +170,57 @@ def _runArtAttack(model, images, labels, attack, normalization=None, device="cpu
             num_random_init=1 if randomStart else 0,
         )
         adversarialNumpy = artAttack.generate(imagesNumpy, y=labelsOneHot)
+    elif attackName == "APGD":
+        epsilon = attackParams.get("epsilon", 0.03)
+        stepSize = attackParams.get("stepSize", 0.01)
+        iterations = attackParams.get("iterations", 40)
+        randomStart = bool(attackParams.get("randomStart", True))
+        artAttack = art.attacks.evasion.AutoProjectedGradientDescent(
+            artModel,
+            norm=np.inf,
+            eps=epsilon,
+            eps_step=stepSize,
+            max_iter=iterations,
+            targeted=False,
+            nb_random_init=1 if randomStart else 0,
+            batch_size=int(images.shape[0]),
+            verbose=False,
+        )
+        adversarialNumpy = artAttack.generate(imagesNumpy, y=labelsOneHot)
+    elif attackName == "SquareAttack":
+        epsilon = attackParams.get("epsilon", 0.03)
+        maxIterations = attackParams.get("maxIterations", 100)
+        pInit = attackParams.get("pInit", 0.8)
+        restarts = attackParams.get("restarts", 1)
+        artAttack = art.attacks.evasion.SquareAttack(
+            artModel,
+            norm=np.inf,
+            eps=epsilon,
+            max_iter=maxIterations,
+            p_init=pInit,
+            nb_restarts=restarts,
+            batch_size=int(images.shape[0]),
+            verbose=False,
+        )
+        adversarialNumpy = artAttack.generate(imagesNumpy, y=labelsOneHot)
+    elif attackName == "CarliniL2":
+        confidence = attackParams.get("confidence", 0.0)
+        learningRate = attackParams.get("learningRate", 0.01)
+        maxIterations = attackParams.get("maxIterations", 10)
+        binarySearchSteps = attackParams.get("binarySearchSteps", 10)
+        initialConst = attackParams.get("initialConst", 0.01)
+        artAttack = art.attacks.evasion.CarliniL2Method(
+            artModel,
+            confidence=confidence,
+            targeted=False,
+            learning_rate=learningRate,
+            binary_search_steps=binarySearchSteps,
+            max_iter=maxIterations,
+            initial_const=initialConst,
+            batch_size=int(images.shape[0]),
+            verbose=False,
+        )
+        adversarialNumpy = artAttack.generate(imagesNumpy, y=labelsOneHot)
     elif attackName == "DeepFool":
         maxIterations = attackParams.get("maxIterations", 100)
         epsilon = attackParams.get("epsilon", 1e-6)
