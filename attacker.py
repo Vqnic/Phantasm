@@ -94,6 +94,52 @@ def _runCleverHansAttack(model, images, labels, attack, device):
             clip_max=1.0,
             rand_init=randomStart,
         )
+    elif attackName == "L2FGM":
+        epsilon = attackParams.get("epsilon", 1.0)
+        adversarialExamples = fast_gradient_method(
+            model_fn=model_fn,
+            x=images,
+            y=labels,
+            eps=epsilon,
+            norm=2,
+            clip_min=0.0,
+            clip_max=1.0,
+        )
+    elif attackName == "L2PGD":
+        epsilon = attackParams.get("epsilon", 1.0)
+        stepSize = attackParams.get("stepSize", 0.1)
+        iterations = attackParams.get("iterations", 20)
+        randomStart = bool(attackParams.get("randomStart", True))
+
+        adversarialExamples = projected_gradient_descent(
+            model_fn=model_fn,
+            x=images,
+            y=labels,
+            eps=epsilon,
+            eps_iter=stepSize,
+            nb_iter=iterations,
+            norm=2,
+            clip_min=0.0,
+            clip_max=1.0,
+            rand_init=randomStart,
+        )
+    elif attackName == "BIM":
+        epsilon = attackParams.get("epsilon", 0.03)
+        stepSize = attackParams.get("stepSize", 0.005)
+        iterations = attackParams.get("iterations", 10)
+
+        adversarialExamples = projected_gradient_descent(
+            model_fn=model_fn,
+            x=images,
+            y=labels,
+            eps=epsilon,
+            eps_iter=stepSize,
+            nb_iter=iterations,
+            norm=np.inf,
+            clip_min=0.0,
+            clip_max=1.0,
+            rand_init=False,
+        )
     else:
         raise ValueError(f"Unknown CleverHans attack: {attackName}")
     

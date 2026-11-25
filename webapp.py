@@ -729,7 +729,7 @@ def addAttack():
     libraryOptions = () # Specific options for the attack depending on what they selected. 
     match(library):
         case "CleverHans":
-            libraryOptions = ("FGSM", "PGD") # Attacks offered by cleverhans
+            libraryOptions = ("FGSM", "PGD", "L2FGM", "L2PGD", "BIM") # Attacks offered by cleverhans
         #case "AutoAttack":
         #    libraryOptions = ("example attack", "example attack") # Attacks offered by autoattack
         case "Foolbox":
@@ -876,6 +876,51 @@ def addAttack():
             "stepSize": float(stepSize),
             "iterations": int(iterations),
             "randomStart": bool(randomStart),
+        })
+    elif attackName == "L2FGM":
+        epsilon = st.number_input(
+            "Epsilon (L2 Budget)",
+            min_value=0.0001,
+            max_value=10.0,
+            value=1.0,
+            step=0.001,
+            format="%.4f",
+            help="L2 perturbation budget for CleverHans L2 Fast Gradient Method."
+        )
+        attackParams["epsilon"] = float(epsilon)
+    elif attackName == "BIM":
+        epsilon = st.number_input(
+            "Epsilon (L-inf Budget)",
+            min_value=0.0001,
+            max_value=1.0,
+            value=0.03,
+            step=0.001,
+            format="%.4f",
+            help="L-infinity perturbation budget for Basic Iterative Method."
+        )
+        stepSize = st.number_input(
+            "Step Size",
+            min_value=0.0001,
+            max_value=1.0,
+            value=0.005,
+            step=0.001,
+            format="%.4f",
+            help="Step size used in each BIM iteration."
+        )
+        iterations = st.number_input(
+            "Iterations",
+            min_value=1,
+            max_value=1000,
+            value=10,
+            step=1,
+            help="Number of BIM optimization steps (random init disabled)."
+        )
+        if stepSize > epsilon:
+            st.warning("Step Size is larger than Epsilon. Consider using a smaller Step Size.")
+        attackParams.update({
+            "epsilon": float(epsilon),
+            "stepSize": float(stepSize),
+            "iterations": int(iterations),
         })
     elif attackName == "BoundaryAttack":
         epsilon = st.number_input(
