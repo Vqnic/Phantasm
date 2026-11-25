@@ -17,4 +17,48 @@ venv/
 
 # Editor-specific files
 .vscode/
+
+# Benchmark and diagnostic outputs
+benchmark_results/
+**/benchmark_results/
+**/benchmark_results/**/*.csv
+**/benchmark_results/**/*.png
+**/benchmark_results/**/*.jpg
+**/benchmark_results/**/*.jpeg
+**/benchmark_results/**/*.webp
+
+# Temporary diagnostic scripts
+benchmark_attacks.py
+pgd_consistency_diagnostic.py
+
+# Downloaded model checkpoints
+data/pretrained_models/**/*.bin
+data/pretrained_models/**/*.pt
+data/pretrained_models/**/*.pth
+
+# Additional Python temporary artifacts
+*.pyd
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+.coverage
+coverage.xml
+
+# Local project settings
+.idea/
+*.code-workspace
+.streamlit/
+
+# Temporary generated attack outputs
+temp/attack_images/
+temp/**/*.png
+temp/**/*.jpg
+temp/**/*.jpeg
+temp/**/*.webp
+temp/**/*.csv
+temp/**/*.npy
+temp/**/*.npz
+temp/**/*.log
+temp/**/*.tmp
   
