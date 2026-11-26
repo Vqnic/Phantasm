@@ -14,6 +14,7 @@ from torch.utils.data import DataLoader, Subset
 
 import attacker
 import storageManager
+from utils import backgroundTasks
 from utils import datasetUtils
 from utils import featuresUtils
 from utils import modelUtils
@@ -127,6 +128,79 @@ def getAttackReviewAvailability(attackInfo):
         return False, resultEntry, "No reviewable images are available for this attack yet."
 
     return True, retainedForAttack, None
+
+
+LOAD_TASK_KEYS = ("modelLoadTask", "datasetLoadTask")
+
+
+def isLoadInProgress():
+    return any(st.session_state.get(key) is not None for key in LOAD_TASK_KEYS)
+
+
+@st.fragment(run_every=0.5)
+def pollLoadTask(taskKey, applyResult, renderStatus):
+    # Never triggers a full-app rerun (that would close open dialogs): this fragment shows the progress,
+    # applies the result once the thread finishes, and redraws the status area itself.
+    task = st.session_state.get(taskKey)
+    if task is not None and task.done:
+        st.session_state.pop(taskKey)
+        if task.error is None:
+            st.session_state.pop(f"{taskKey}Error", None)
+            applyResult(task)
+        else:
+            st.session_state[f"{taskKey}Error"] = str(task.error)
+        task = None
+    if task is not None:
+        st.progress(task.fraction, text=task.text)
+    renderStatus()
+
+
+def renderLoadArea(taskKey, applyResult, renderStatus):
+    if st.session_state.get(taskKey) is not None:
+        pollLoadTask(taskKey, applyResult, renderStatus)
+    else:
+        renderStatus()
+
+
+def applyLoadedModel(task):
+    modelName = task.context["modelName"]
+    datasetName = task.context["datasetName"]
+    loadedModelInfo = task.result
+    if attackConfig.projectName == task.context["projectName"]:
+        try:
+            attackConfig.config["model"] = modelName
+            attackConfig.saveConfig()
+        except OSError as error:
+            st.session_state["modelLoadTaskError"] = str(error)
+    st.session_state.loaded_model_info = loadedModelInfo
+    st.session_state.loadedModelName = modelName
+    st.session_state.loadedModelDataset = datasetName
+    st.session_state.loadedModel = loadedModelInfo["model"]
+    st.session_state.modelNormalization = loadedModelInfo["normalization"]
+    clearEvaluationArtifacts()
+    st.toast(f":green[Loaded {modelName} ({datasetName} weights) on CPU.]", icon="✅", duration=2)
+
+
+def applyLoadedDataset(task):
+    datasetName = task.context["datasetName"]
+    testDataset, testLoader, classNames = task.result
+    testSizeOption = st.session_state.get("dataset_test_size", "Quick Test - 100 images")
+    selectedLoader, selectedIndices = createSelectedTestLoader(testDataset, testLoader, testSizeOption)
+    st.session_state.loadedDatasetName = datasetName
+    st.session_state.loadedFullDataset = testDataset
+    st.session_state.loadedFullDataLoader = testLoader
+    st.session_state.loadedDataset = testDataset
+    st.session_state.loadedDataLoader = selectedLoader
+    st.session_state.loadedDatasetIndices = selectedIndices
+    st.session_state.loadedDatasetCount = len(selectedIndices)
+    st.session_state.loadedTestSizeOption = testSizeOption
+    st.session_state.loadedDatasetNumWorkers = int(testLoader.num_workers)
+    st.session_state.loadedDatasetClasses = len(classNames)
+    st.session_state.loadedDatasetClassNames = classNames
+    sampleImage, _ = testDataset[0]
+    st.session_state.loadedDatasetImageShape = tuple(sampleImage.shape)
+    clearEvaluationArtifacts()
+    st.toast(f":green[{datasetName} loaded successfully.]", icon="✅", duration=2)
 
 
 def createSelectedTestLoader(fullDataset, referenceLoader, testSizeOption):
@@ -271,7 +345,8 @@ def runAttacksAndGenerateResults(status_placeholder):
                     attackStartTime = time.perf_counter()
                     
                     try:
-                        advExamples = attacker.runAttack(model, dataLoader, attack, normalization, device)
+                        projectSeed = attackConfig.getSeed()
+                        advExamples = attacker.runAttack(model, dataLoader, attack, normalization, device, seed=projectSeed)
                         if useCudaTiming:
                             torch.cuda.synchronize()
                         elapsedSeconds = time.perf_counter() - attackStartTime
@@ -788,7 +863,7 @@ def addAttack():
         randomStart = st.toggle(
             "Random Start",
             value=True,
-            help="Start from a random point inside the epsilon ball. Turn off for deterministic results."
+            help="Start from a random point inside the epsilon ball. Turn off for deterministic results. Note: If a project seed is set, this will be deterministic (not truly random)."
         )
         if stepSize > epsilon:
             st.warning("Step Size is larger than Epsilon. Consider using a smaller Step Size.")
@@ -869,7 +944,7 @@ def addAttack():
         randomStart = st.toggle(
             "Random Start",
             value=True,
-            help="Start from a random point inside the L2 ball."
+            help="Start from a random point inside the L2 ball. If a project seed is set, this will be deterministic (not truly random)."
         )
         attackParams.update({
             "epsilon": float(epsilon),
@@ -1032,7 +1107,7 @@ def addAttack():
         randomStart = st.toggle(
             "Random Start",
             value=True,
-            help="Use random initialization for Auto-PGD."
+            help="Use random initialization for Auto-PGD. If a project seed is set, this will be deterministic (not truly random)."
         )
         if stepSize > epsilon:
             st.warning("Step Size is larger than Epsilon. Consider using a smaller Step Size.")
@@ -1176,9 +1251,6 @@ def addAttack():
             st.rerun()
 
 with st.sidebar:
-    st.header("Adversarial Attack Configurator")
-    st.text("A playground for testing adversarial attacks!")
-    
     # Track if attacks are running (will be set to True when status box is visible)
     attacks_running = st.session_state.get("attacks_running", False)
 
@@ -1187,7 +1259,6 @@ with st.sidebar:
         st.session_state.selected_project = pendingProject
 
     projects = attackConfig.getProjects()
-    st.divider()
     st.subheader("Project Management")
     with st.container(border=True):
         if projects:
@@ -1216,8 +1287,63 @@ with st.sidebar:
             confirmDeleteProject(selectedProject)
 
     st.divider()
-    st.subheader("Dataset")
-    with st.container(border=True):
+    st.subheader("Environment Settings")
+    with st.expander("Random Seed", expanded=False):
+        currentSeed = attackConfig.getSeed()
+        seedEnabled = currentSeed is not None
+        
+        if currentSeed is not None:
+            st.info(f"Seed :green[enabled] and locked to: {currentSeed}")
+            if st.button("Disable Seed", key="disable_seed", use_container_width=True, disabled=attacks_running):
+                attackConfig.clearSeed()
+                attackConfig.saveConfig()
+                st.toast("Seed disabled", icon="🔓")
+                st.rerun()
+        else:
+            st.info("Seed :red[disabled] and randomization will vary each run")
+            # Enable button on its own row
+            if st.button("Enable Seed", key="enable_seed", use_container_width=True, disabled=attacks_running):
+                newSeed = attackConfig.generateRandomSeed()
+                attackConfig.saveConfig()
+                st.toast(f"Seed enabled: {newSeed}", icon="✅")
+                st.rerun()
+        
+        # Text input for manual seed entry (disabled if seed not enabled)
+        st.write("**Enter or randomize seed:**")
+        seedInputCol, randomizeCol = st.columns([3, 1])
+        with seedInputCol:
+            seedInputValue = st.text_input(
+                "Seed value",
+                value=str(currentSeed) if currentSeed is not None else "",
+                disabled=not seedEnabled or attacks_running,
+                key="seed_text_input",
+                label_visibility="collapsed",   
+                placeholder="Specify a numerical seed here.",
+            )
+        with randomizeCol:
+            if st.button("🎲", key="randomize_seed", use_container_width=True, disabled=not seedEnabled or attacks_running, help="Generate random seed"):
+                newSeed = attackConfig.generateRandomSeed()
+                attackConfig.saveConfig()
+                st.toast(f"Randomized to {newSeed}", icon="🎲")
+                st.rerun()
+        
+        # Submit button for manual entry
+        if seedInputValue and seedInputValue != str(currentSeed if currentSeed is not None else ""):
+            if st.button("Apply Seed", key="apply_seed", use_container_width=True, disabled=not seedEnabled or attacks_running):
+                try:
+                    newSeed = int(seedInputValue)
+                    if newSeed < 0 or newSeed > 2**31 - 1:
+                        st.error("Seed must be between 0 and 2147483647")
+                    else:
+                        attackConfig.setSeed(newSeed)
+                        attackConfig.saveConfig()
+                        st.toast(f"Seed set to {newSeed}", icon="✅")
+                        st.rerun()
+                except ValueError:
+                    st.error("Please enter a valid integer")
+
+    datasetExpander = st.expander("Dataset", expanded=False)
+    with datasetExpander:
         selectedDataset = st.selectbox(
             "Select Dataset",
             options=datasetUtils.getDatasetNames(),
@@ -1228,12 +1354,9 @@ with st.sidebar:
             f"{datasetSpec.get('description', selectedDataset)} | "
             f"Classes: {datasetSpec['classes']} | Images: {datasetSpec['count']:,}"
         )
-        datasetControls = st.empty()
 
-    st.divider()
-    st.subheader("Model")
-    selectedModelName = None
-    with st.container(border=True):
+    with st.expander("Model", expanded=False):
+        selectedModelName = None
         if attackConfig.projectName:
             modelNames = featuresUtils.getModelNamesForDataset(selectedDataset)
             currentModel = attackConfig.config.get("model", "")
@@ -1260,46 +1383,43 @@ with st.sidebar:
                     f"Classes: {selectedModelSpec['num_classes']} | Normalization: {normalizationText}"
                 )
 
+            def renderModelStatus():
+                modelError = st.session_state.get("modelLoadTaskError")
+                if modelError:
+                    st.error(modelError)
+                currentModel = attackConfig.config.get("model", "")
+                loadedModelInfo = st.session_state.get("loaded_model_info")
+                if loadedModelInfo and st.session_state.get("loadedModelName") == currentModel:
+                    infoLines = [
+                        f"Loaded model: {currentModel} ({st.session_state.get('loadedModelDataset')} weights)",
+                        f"CPU forward output shape: {loadedModelInfo.get('outputShape')}",
+                    ]
+                    if loadedModelInfo.get("checkpointSha256"):
+                        infoLines.insert(1, f"Checkpoint SHA-256: {loadedModelInfo['checkpointSha256']}")
+                    st.success("\n".join(infoLines))
+                elif selectedModelName:
+                    st.info("Click Load Model to load the selected model with the weights for this dataset.")
+                elif modelNames:
+                    st.write(":red[No model selected.]")
+
             if selectedModelName and st.button("Load Model", key="load_model", use_container_width=True, disabled=attacks_running):
-                progressBar = st.progress(0.0, text=f"Preparing {selectedModelName}...")
-
-                def updateModelLoadProgress(fraction, text):
-                    progressBar.progress(fraction, text=text)
-
-                try:
-                    loadedModelInfo = modelUtils.loadModel(selectedModelName, selectedDataset, updateModelLoadProgress)
-                    attackConfig.config["model"] = selectedModelName
-                    attackConfig.saveConfig()
-                except (FileNotFoundError, OSError, RuntimeError, ValueError) as error:
-                    progressBar.empty()
-                    st.error(str(error))
+                if st.session_state.get("modelLoadTask") is not None:
+                    st.toast("A model is already loading.", icon="⏳")
                 else:
-                    progressBar.empty()
-                    st.session_state.loaded_model_info = loadedModelInfo
-                    st.session_state.loadedModelName = selectedModelName
-                    st.session_state.loadedModelDataset = selectedDataset
-                    st.session_state.loadedModel = loadedModelInfo["model"]
-                    st.session_state.modelNormalization = loadedModelInfo["normalization"]
-                    clearEvaluationArtifacts()
-                    st.toast(f":green[Loaded {selectedModelName} ({selectedDataset} weights) on CPU.]", icon="✅", duration=2)
-
-            loadedModelInfo = st.session_state.get("loaded_model_info")
-            if loadedModelInfo and st.session_state.get("loadedModelName") == currentModel:
-                infoLines = [
-                    f"Loaded model: {currentModel} ({st.session_state.get('loadedModelDataset')} weights)",
-                    f"CPU forward output shape: {loadedModelInfo.get('outputShape')}",
-                ]
-                if loadedModelInfo.get("checkpointSha256"):
-                    infoLines.insert(1, f"Checkpoint SHA-256: {loadedModelInfo['checkpointSha256']}")
-                st.success("\n".join(infoLines))
-            elif selectedModelName:
-                st.info("Click Load Model to load the selected model with the weights for this dataset.")
-            elif modelNames:
-                st.write(":red[No model selected.]")
+                    st.session_state.pop("modelLoadTaskError", None)
+                    st.session_state.modelLoadTask = backgroundTasks.BackgroundTask(
+                        lambda progress, name=selectedModelName, dataset=selectedDataset: modelUtils.loadModel(name, dataset, progress),
+                        context={
+                            "modelName": selectedModelName,
+                            "datasetName": selectedDataset,
+                            "projectName": attackConfig.projectName,
+                        },
+                    )
+            renderLoadArea("modelLoadTask", applyLoadedModel, renderModelStatus)
         else:
             st.info("Select or create a project before choosing a model.")
 
-    with datasetControls.container():
+    with datasetExpander:
         modelForDataset = selectedModelName or ""
         compatibilityProblem = (
             featuresUtils.checkCompatibility(modelForDataset, selectedDataset) if modelForDataset else None
@@ -1337,84 +1457,52 @@ with st.sidebar:
                 st.session_state.loadedDatasetCount = len(selectedIndices)
                 st.session_state.loadedTestSizeOption = testSizeOption
 
+        def renderDatasetStatus():
+            datasetError = st.session_state.get("datasetLoadTaskError")
+            if datasetError:
+                st.error(datasetError)
+            if st.session_state.get("loadedDatasetName"):
+                imageCount = st.session_state.get("loadedDatasetCount", 0)
+                classCount = st.session_state.get("loadedDatasetClasses", 0)
+                loadedTestSizeOption = st.session_state.get("loadedTestSizeOption", "Quick Test - 100 images")
+                loadedNumWorkers = st.session_state.get("loadedDatasetNumWorkers", 0)
+                imageShape = st.session_state.get("loadedDatasetImageShape", (0, 0, 0))
+                channels = imageShape[0] if len(imageShape) == 3 else 0
+                height = imageShape[1] if len(imageShape) == 3 else 0
+                width = imageShape[2] if len(imageShape) == 3 else 0
+                colorMode = "RGB" if channels == 3 else f"{channels} channels"
+
+                st.success(f"{st.session_state.get('loadedDatasetName')} loaded successfully!")
+
         loadDatasetClicked = st.button("Load Dataset", key="load_dataset", use_container_width=True, disabled=attacks_running)
         if loadDatasetClicked and compatibilityProblem:
             st.error(f"Cannot load {selectedDataset} for {modelForDataset}: {compatibilityProblem}")
+        elif loadDatasetClicked and st.session_state.get("datasetLoadTask") is not None:
+            st.toast("A dataset is already loading.", icon="⏳")
         elif loadDatasetClicked:
             datasetsRoot = os.path.join(
                 os.path.dirname(os.path.abspath(__file__)),
                 "data",
                 "datasets",
             )
-            progressBar = st.progress(0.0, text=f"Preparing {selectedDataset}...")
-
-            def updateDownloadProgress(fraction, text):
-                progressBar.progress(fraction, text=text)
-
-            try:
-                datasetUtils.ensureDatasetDownloaded(selectedDataset, datasetsRoot, updateDownloadProgress)
-                progressBar.progress(1.0, text=f"Loading {selectedDataset}...")
-                targetImageShape = (
-                    tuple(featuresUtils.getModelSpec(modelForDataset, selectedDataset)["input_shape"])
-                    if modelForDataset
-                    else tuple(datasetSpec["shape"])
-                )
-                testDataset, testLoader, classNames = datasetUtils.loadTestLoader(
-                    selectedDataset,
-                    datasetsRoot,
-                    imageShape=targetImageShape,
-                    numWorkers=0,
-                )
-            except (FileNotFoundError, OSError, RuntimeError, ValueError) as error:
-                progressBar.empty()
-                st.error(str(error))
-            else:
-                progressBar.empty()
-                selectedLoader, selectedIndices = createSelectedTestLoader(
-                    testDataset,
-                    testLoader,
-                    testSizeOption,
-                )
-                st.session_state.loadedDatasetName = selectedDataset
-                st.session_state.loadedFullDataset = testDataset
-                st.session_state.loadedFullDataLoader = testLoader
-                st.session_state.loadedDataset = testDataset
-                st.session_state.loadedDataLoader = selectedLoader
-                st.session_state.loadedDatasetIndices = selectedIndices
-                st.session_state.loadedDatasetCount = len(selectedIndices)
-                st.session_state.loadedTestSizeOption = testSizeOption
-                st.session_state.loadedDatasetNumWorkers = int(testLoader.num_workers)
-                st.session_state.loadedDatasetClasses = len(classNames)
-                st.session_state.loadedDatasetClassNames = classNames
-                sampleImage, _ = testDataset[0]
-                st.session_state.loadedDatasetImageShape = tuple(sampleImage.shape)
-                clearEvaluationArtifacts()
-                st.toast(f":green[{selectedDataset} loaded successfully.]", icon="✅", duration=2)
-
-        if st.session_state.get("loadedDatasetName"):
-            imageCount = st.session_state.get("loadedDatasetCount", 0)
-            classCount = st.session_state.get("loadedDatasetClasses", 0)
-            loadedTestSizeOption = st.session_state.get("loadedTestSizeOption", "Quick Test - 100 images")
-            loadedNumWorkers = st.session_state.get("loadedDatasetNumWorkers", 0)
-            imageShape = st.session_state.get("loadedDatasetImageShape", (0, 0, 0))
-            channels = imageShape[0] if len(imageShape) == 3 else 0
-            height = imageShape[1] if len(imageShape) == 3 else 0
-            width = imageShape[2] if len(imageShape) == 3 else 0
-            colorMode = "RGB" if channels == 3 else f"{channels} channels"
-
-            st.success(
-                "\n".join(
-                    [
-                        "Dataset loaded successfully",
-                        f"Dataset name: {st.session_state.get('loadedDatasetName')}",
-                        f"Selected test size: {loadedTestSizeOption}",
-                        f"DataLoader workers: {loadedNumWorkers}",
-                        f"Number of images selected and loaded: {imageCount}",
-                        f"Number of classes: {classCount}",
-                        f"Image dimensions: {height} x {width} pixels, {colorMode}",
-                    ]
-                )
+            targetImageShape = (
+                tuple(featuresUtils.getModelSpec(modelForDataset, selectedDataset)["input_shape"])
+                if modelForDataset
+                else tuple(datasetSpec["shape"])
             )
+
+            def loadDatasetInBackground(progress, name=selectedDataset, imageShape=targetImageShape):
+                progress(0.0, f"Preparing {name}...")
+                datasetUtils.ensureDatasetDownloaded(name, datasetsRoot, progress)
+                progress(1.0, f"Loading {name}...")
+                return datasetUtils.loadTestLoader(name, datasetsRoot, imageShape=imageShape, numWorkers=0)
+
+            st.session_state.pop("datasetLoadTaskError", None)
+            st.session_state.datasetLoadTask = backgroundTasks.BackgroundTask(
+                loadDatasetInBackground,
+                context={"datasetName": selectedDataset},
+            )
+        renderLoadArea("datasetLoadTask", applyLoadedDataset, renderDatasetStatus)
 
     attacks = attackConfig.getAttacks()
 
@@ -1429,6 +1517,8 @@ with col2:
     if attacks and st.button(":blue[Run Attacks]", use_container_width=True, key="run_attacks_btn"):
         if not attackConfig.projectName:
             st.toast(":red[Select a project first.]", icon="⚠️")
+        elif isLoadInProgress():
+            st.toast(":red[Wait for the model or dataset to finish loading.]", icon="⏳")
         elif not attackConfig.config.get("model"):
             st.toast(":red[Select a model first.]", icon="⚠️")
         elif st.session_state.get("loadedModelName") != attackConfig.config.get("model"):

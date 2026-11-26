@@ -26,7 +26,7 @@ class StorageManager:
 
     @staticmethod
     def _emptyConfig():
-        return {"model": "", "attacks": []}
+        return {"model": "", "attacks": [], "seed": None}
 
     @classmethod
     def _validateProjectName(cls, projectName):
@@ -117,6 +117,27 @@ class StorageManager:
 
     def getAttacks(self):
         return self.config["attacks"]
+
+    def getSeed(self):
+        """Get the project's random seed. Returns None if not set."""
+        return self.config.get("seed")
+
+    def setSeed(self, seed):
+        """Set the project's random seed. Use None to clear it."""
+        if seed is not None and not isinstance(seed, int):
+            raise ValueError("Seed must be an integer or None")
+        self.config["seed"] = seed
+
+    def generateRandomSeed(self):
+        """Generate a new random seed and set it."""
+        import random
+        newSeed = random.randint(0, 2**31 - 1)
+        self.setSeed(newSeed)
+        return newSeed
+
+    def clearSeed(self):
+        """Clear the project's seed."""
+        self.setSeed(None)
 
     def addAttack(self, attackLib, attackName, attackParams=None, displayName=None):
         if attackParams is None:

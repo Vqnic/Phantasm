@@ -2,13 +2,17 @@
     "model": "RESNET-18",
     "attacks": [
         {
-            "attackID": 5,
-            "attackLib": "ART",
-            "attackName": "FGSM",
+            "attackID": 0,
+            "attackLib": "CleverHans",
+            "attackName": "PGD",
             "attackParams": {
-                "epsilon": 0.03
+                "epsilon": 0.03,
+                "stepSize": 0.01,
+                "iterations": 40,
+                "randomStart": true
             },
-            "displayName": "ART FGSM"
+            "displayName": "ExampleAttack"
         }
-    ]
+    ],
+    "seed": 1137954526
 }
