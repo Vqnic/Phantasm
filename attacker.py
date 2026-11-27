@@ -1,6 +1,7 @@
 import torch
 import numpy as np
 import time
+import random
 
 import art.attacks.evasion
 from art.attacks.evasion import DeepFool
@@ -11,6 +12,17 @@ import foolbox as fb
 
 import utils.datasetUtils as datasetUtils
 import utils.modelUtils as modelUtils
+
+
+def setRandomSeed(seed):
+    """Set seed for all random number generators (numpy, torch, python random)."""
+    if seed is not None:
+        random.seed(seed)
+        np.random.seed(seed)
+        torch.manual_seed(seed)
+        if torch.cuda.is_available():
+            torch.cuda.manual_seed(seed)
+            torch.cuda.manual_seed_all(seed)
 
 
 def _prepareModel(model, normalization, device):
@@ -30,8 +42,9 @@ def _addTiming(timingCollector, key, duration):
         timingCollector[key] = float(timingCollector.get(key, 0.0)) + float(duration)
 
 
-def runAttack(model, dataLoader, attack, normalization=None, device="cpu"):
+def runAttack(model, dataLoader, attack, normalization=None, device="cpu", seed=None):
     # Run a single attack on all batches and return adversarial examples.
+    setRandomSeed(seed)
     model = _prepareModel(model, normalization, device)
     adversarialExamples = []
     
@@ -472,28 +485,6 @@ def evaluateCleanAccuracy(model, dataLoader, normalization=None, device="cpu", t
     return correct / total if total > 0 else 0.0
 
 
-def evaluateRobustness(model, dataLoader, adversarialExamples, normalization=None, device="cpu"):
-    model = _prepareModel(model, normalization, device)
-    correct = 0
-    total = 0
-    advExampleIndex = 0
-    
-    with torch.no_grad():
-        for _, labels in dataLoader:
-            labels = labels.to(device)
-            batchSize = labels.size(0)
-            
-            if advExampleIndex + batchSize <= len(adversarialExamples):
-                advImages = adversarialExamples[advExampleIndex:advExampleIndex + batchSize].to(device)
-                outputs = model(advImages)
-                predicted = outputs.argmax(dim=1)
-                correct += (predicted == labels).sum().item()
-                total += batchSize
-                advExampleIndex += batchSize
-    
-    return correct / total if total > 0 else 0.0
-
-
 def evaluateAttackOutcome(model, dataLoader, adversarialExamples, normalization=None, device="cpu", timingCollector=None):
     """
     Compare clean and adversarial predictions sample by sample.
@@ -510,6 +501,8 @@ def evaluateAttackOutcome(model, dataLoader, adversarialExamples, normalization=
     cleanCorrect = 0
     advCorrect = 0
     flipped = 0
+    cleanTrueConfidenceSum = 0.0
+    advTrueConfidenceSum = 0.0
     index = 0
     dataIterator = iter(dataLoader)
 
@@ -536,7 +529,8 @@ def evaluateAttackOutcome(model, dataLoader, adversarialExamples, normalization=
 
             _syncIfCuda(device)
             cleanInferenceStart = time.perf_counter()
-            cleanPredicted = model(imagesDevice).argmax(dim=1)
+            cleanProbabilities = model(imagesDevice).softmax(dim=1)
+            cleanPredicted = cleanProbabilities.argmax(dim=1)
             _syncIfCuda(device)
             _addTiming(
                 timingCollector,
@@ -546,7 +540,8 @@ def evaluateAttackOutcome(model, dataLoader, adversarialExamples, normalization=
 
             _syncIfCuda(device)
             adversarialInferenceStart = time.perf_counter()
-            adversarialPredicted = model(adversarialBatch).argmax(dim=1)
+            adversarialProbabilities = model(adversarialBatch).softmax(dim=1)
+            adversarialPredicted = adversarialProbabilities.argmax(dim=1)
             _syncIfCuda(device)
             _addTiming(
                 timingCollector,
@@ -562,6 +557,9 @@ def evaluateAttackOutcome(model, dataLoader, adversarialExamples, normalization=
             cleanCorrect += cleanRight.sum().item()
             advCorrect += advRight.sum().item()
             flipped += (cleanRight & ~advRight).sum().item()
+            trueClassIndex = labels.unsqueeze(1)
+            cleanTrueConfidenceSum += cleanProbabilities.gather(1, trueClassIndex).sum().item()
+            advTrueConfidenceSum += adversarialProbabilities.gather(1, trueClassIndex).sum().item()
             index += batchSize
             _addTiming(
                 timingCollector,
@@ -576,128 +574,9 @@ def evaluateAttackOutcome(model, dataLoader, adversarialExamples, normalization=
         "flipped": flipped,
         "robustAccuracy": advCorrect / total if total else 0.0,
         "attackSuccess": flipped / cleanCorrect if cleanCorrect else 0.0,
+        "cleanTrueConfidence": cleanTrueConfidenceSum / total if total else 0.0,
+        "advTrueConfidence": advTrueConfidenceSum / total if total else 0.0,
     }
-
-
-def collectRetainedImagePairs(
-    model,
-    dataLoader,
-    adversarialExamples,
-    datasetIndices,
-    normalization=None,
-    device="cpu",
-    maxPairs=20,
-    timingCollector=None,
-):
-    """
-    Retain up to maxPairs image pairs in evaluation order.
-
-    Priority:
-    1) Samples where clean prediction is correct and adversarial prediction is wrong.
-    2) Other evaluated samples, preserving order.
-    """
-    if maxPairs <= 0:
-        return []
-
-    _syncIfCuda(device)
-    modelPreparationStart = time.perf_counter()
-    model = _prepareModel(model, normalization, device)
-    _syncIfCuda(device)
-    _addTiming(timingCollector, "modelPreparationSeconds", time.perf_counter() - modelPreparationStart)
-
-    successfulPairs = []
-    fallbackPairs = []
-    index = 0
-    dataIterator = iter(dataLoader)
-
-    if datasetIndices is None:
-        datasetIndices = []
-
-    with torch.no_grad():
-        while True:
-            fetchStart = time.perf_counter()
-            try:
-                images, labels = next(dataIterator)
-            except StopIteration:
-                break
-            _addTiming(timingCollector, "dataLoaderFetchSeconds", time.perf_counter() - fetchStart)
-
-            batchPrepStart = time.perf_counter()
-            batchSize = labels.size(0)
-            if index + batchSize > len(adversarialExamples):
-                _addTiming(timingCollector, "batchPreparationSeconds", time.perf_counter() - batchPrepStart)
-                break
-
-            imagesDevice = images.to(device)
-            labelsDevice = labels.to(device)
-            advBatch = adversarialExamples[index:index + batchSize].to(device)
-            _addTiming(timingCollector, "batchPreparationSeconds", time.perf_counter() - batchPrepStart)
-
-            _syncIfCuda(device)
-            cleanInferenceStart = time.perf_counter()
-            cleanPredictions = model(imagesDevice).argmax(dim=1)
-            _syncIfCuda(device)
-            _addTiming(
-                timingCollector,
-                "cleanModelInferenceSeconds",
-                time.perf_counter() - cleanInferenceStart,
-            )
-
-            _syncIfCuda(device)
-            adversarialInferenceStart = time.perf_counter()
-            adversarialPredictions = model(advBatch).argmax(dim=1)
-            _syncIfCuda(device)
-            _addTiming(
-                timingCollector,
-                "adversarialModelInferenceSeconds",
-                time.perf_counter() - adversarialInferenceStart,
-            )
-
-            retentionProcessingStart = time.perf_counter()
-            for sampleOffset in range(batchSize):
-                sampleIndex = index + sampleOffset
-                datasetIndex = (
-                    int(datasetIndices[sampleIndex])
-                    if sampleIndex < len(datasetIndices)
-                    else int(sampleIndex)
-                )
-
-                labelValue = int(labelsDevice[sampleOffset].item())
-                cleanPredictionValue = int(cleanPredictions[sampleOffset].item())
-                adversarialPredictionValue = int(adversarialPredictions[sampleOffset].item())
-                attackSucceeded = bool(
-                    cleanPredictionValue == labelValue
-                    and adversarialPredictionValue != labelValue
-                )
-
-                pairRecord = {
-                    "datasetIndex": datasetIndex,
-                    "label": labelValue,
-                    "cleanPrediction": cleanPredictionValue,
-                    "adversarialPrediction": adversarialPredictionValue,
-                    "attackSucceeded": attackSucceeded,
-                    "originalImage": images[sampleOffset].detach().cpu().clamp(0.0, 1.0),
-                    "adversarialImage": advBatch[sampleOffset].detach().cpu().clamp(0.0, 1.0),
-                }
-
-                if attackSucceeded:
-                    successfulPairs.append(pairRecord)
-                else:
-                    fallbackPairs.append(pairRecord)
-            _addTiming(
-                timingCollector,
-                "imagePairRetentionProcessingSeconds",
-                time.perf_counter() - retentionProcessingStart,
-            )
-
-            index += batchSize
-
-    retainedPairs = successfulPairs[:maxPairs]
-    remainingSlots = maxPairs - len(retainedPairs)
-    if remainingSlots > 0:
-        retainedPairs.extend(fallbackPairs[:remainingSlots])
-
-    return retainedPairs
 
 
 def collectRetainedImagePairsWithDiskStorage(
@@ -759,7 +638,8 @@ def collectRetainedImagePairsWithDiskStorage(
 
             _syncIfCuda(device)
             cleanInferenceStart = time.perf_counter()
-            cleanPredictions = model(imagesDevice).argmax(dim=1)
+            cleanProbabilities = model(imagesDevice).softmax(dim=1)
+            cleanConfidences, cleanPredictions = cleanProbabilities.max(dim=1)
             _syncIfCuda(device)
             _addTiming(
                 timingCollector,
@@ -769,7 +649,8 @@ def collectRetainedImagePairsWithDiskStorage(
 
             _syncIfCuda(device)
             adversarialInferenceStart = time.perf_counter()
-            adversarialPredictions = model(advBatch).argmax(dim=1)
+            adversarialProbabilities = model(advBatch).softmax(dim=1)
+            adversarialConfidences, adversarialPredictions = adversarialProbabilities.max(dim=1)
             _syncIfCuda(device)
             _addTiming(
                 timingCollector,
@@ -820,6 +701,8 @@ def collectRetainedImagePairsWithDiskStorage(
                     "label": labelValue,
                     "cleanPrediction": cleanPredictionValue,
                     "adversarialPrediction": adversarialPredictionValue,
+                    "cleanConfidence": float(cleanConfidences[sampleOffset].item()),
+                    "adversarialConfidence": float(adversarialConfidences[sampleOffset].item()),
                     "attackSucceeded": attackSucceeded,
                     "originalImagePath": originalImagePath,
                     "adversarialImagePath": adversarialImagePath,

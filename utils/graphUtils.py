@@ -1,5 +1,35 @@
+import numpy as np
 import streamlit as st
 import plotly.graph_objects as go
+
+
+def _heatColors(intensity):
+    # Maps change intensity in [0, 1] to the "hot" ramp: black -> dark red -> red -> orange -> yellow -> white.
+    ramp = np.asarray(intensity)[..., None] * 3.0 - np.array([0.0, 1.0, 2.0])
+    return np.clip(ramp, 0.0, 1.0)
+
+
+def buildPerturbationOverlay(originalImage, adversarialImage, opacity=0.5):
+    # Tints the adversarial image with a black (no change) to white (largest change) map of the per-pixel attack change.
+    # Both images are HxWx3 float arrays in [0, 1]; the strongest change in the image is scaled to full white.
+    change = np.abs(adversarialImage - originalImage).sum(axis=2)
+    peak = change.max()
+    intensity = change / peak if peak > 0 else change
+    return np.clip((1.0 - opacity) * adversarialImage + opacity * _heatColors(intensity), 0.0, 1.0)
+
+
+def buildHeatmapScaleHtml():
+    # Small fixed-height colour bar (0 = no change, 1 = the strongest change in the image) matching the overlay colours.
+    stops = ", ".join(
+        "rgb({},{},{}) {:.0f}%".format(*(_heatColors(level) * 255).round().astype(int), level * 100)
+        for level in np.linspace(0.0, 1.0, 25)
+    )
+    return (
+        '<div style="height:24px;margin-bottom:16px;display:flex;align-items:center;gap:4px;font-size:11px;opacity:0.8">'
+        "<span>0</span>"
+        f'<div style="flex:1;height:8px;border-radius:4px;border:1px solid rgba(128,128,128,0.5);background:linear-gradient(to right, {stops})"></div>'
+        "<span>1</span></div>"
+    )
 
 
 def buildDonutFigure(results):
@@ -49,12 +79,6 @@ def buildDonutFigure(results):
     )
     return fig
 
-
-def displayDonutResults(attacks):
-    # Display only the classification breakdown donuts.
-    st.plotly_chart(buildDonutFigure(attacks), use_container_width=True, config={"displayModeBar": False})
-
-
 def displayResults(results):
     # Display only the attack accuracy comparison graph.
     cleanAccuracy = results.get("cleanAccuracy", 0)
@@ -84,8 +108,8 @@ def displayResults(results):
         ]
         
         attackLabels = [a.get("displayName", f"{a['attackLib']}<br>{a['attackName']}") for a in attacks]
-        
         accuracies = [cleanAccuracy] + [a["robustAccuracy"] for a in attacks]
+
         # Green for clean, then cycle through bright colors for each attack
         bar_colors = ["#22c55e"] + [bright_colors[i % len(bright_colors)] for i in range(len(attacks))]
         
@@ -124,6 +148,27 @@ def displayResults(results):
             xaxis=dict(title="Attack")
         )
         st.plotly_chart(countFig, use_container_width=True)
+
+        # Third graph: average probability the model assigns to the true class, before and after each attack
+        if all("advTrueConfidence" in a for a in attacks):
+            trueConfidences = [attacks[0]["cleanTrueConfidence"]] + [a["advTrueConfidence"] for a in attacks]
+            confidenceFig = go.Figure(
+                go.Bar(
+                    x=["Clean"] + attackLabels,
+                    y=trueConfidences,
+                    marker_color=bar_colors,
+                    text=[f"{value * 100:.1f}%" for value in trueConfidences],
+                    textposition="outside",
+                )
+            )
+            confidenceFig.update_layout(
+                title="Average Confidence in the True Class",
+                yaxis=dict(title="Average Confidence", range=[0, 1.1], tickformat=".0%"),
+                xaxis=dict(title="Attack")
+            )
+            st.plotly_chart(confidenceFig, use_container_width=True)
+        else:
+            st.info("Click Run Attacks again to see the average confidence chart.")
 
 
 def displayAttackExecutionTimes(results):

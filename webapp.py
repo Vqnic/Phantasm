@@ -329,7 +329,7 @@ def runAttacksAndGenerateResults(status_placeholder):
 
                 orchestrationStart = time.perf_counter()
                 results["cleanAccuracy"] = cleanAccuracy
-                st.write(f"✓ Clean accuracy: {cleanAccuracy:.2%}")
+                st.write(f"Clean accuracy: {cleanAccuracy:.2%}")
                 stageTimings["evaluationOrchestrationSeconds"] += time.perf_counter() - orchestrationStart
                 
                 # Run each attack
@@ -671,13 +671,28 @@ def reviewGeneratedImagesDialog(attackInfo, reviewData=None):
             st.caption(f"**Original Image From Dataset**")
             st.caption(f"Ground Truth: \n{className(groundTruth)}")
             cleanMatchColor = ":green" if cleanPrediction == groundTruth else ":red"
-            st.caption(f"Clean Prediction {cleanMatchColor}[\n{className(cleanPrediction)}]")
+            st.caption(f"Clean Prediction {cleanMatchColor}[\n{className(cleanPrediction)} - {selectedPair['cleanConfidence']:.1%} confidence ]")
         
         with img_col2:
-            st.image(adversarialImageToDisplay, use_container_width=True)
+            adversarialImageSlot = st.empty()
             st.caption(f"**Image After Applying Attack**")
             advMatchColor = ":green" if adversarialPrediction == groundTruth else ":red"
-            st.caption(f"Adversarial Prediction {advMatchColor}[\n{className(adversarialPrediction)}]")
+            st.caption(f"Adversarial Prediction {advMatchColor}[\n{className(adversarialPrediction)} - {selectedPair['adversarialConfidence']:.1%} confidence]")
+            toggleColumn, scaleColumn = st.columns([1, 1], vertical_alignment="center")
+            with toggleColumn:
+                showHeatmap = st.toggle(
+                    "Show attack heatmap",
+                    key=f"heatmap_{attackInfo.get('attackID')}_{datasetIndex}",
+                    help="Overlays where the attack changed the image. Brighter areas changed more.",
+                )
+            adversarialImageSlot.image(
+                graphUtils.buildPerturbationOverlay(originalImageToDisplay, adversarialImageToDisplay)
+                if showHeatmap
+                else adversarialImageToDisplay,
+                use_container_width=True,
+            )
+            if showHeatmap:
+                scaleColumn.markdown(graphUtils.buildHeatmapScaleHtml(), unsafe_allow_html=True)
 
     def sanitizeFileComponent(value):
         text = str(value)

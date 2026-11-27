@@ -6,7 +6,6 @@ import shutil
 import zipfile
 import hashlib
 
-import numpy as np
 import torch
 from PIL import Image
 
@@ -180,29 +179,6 @@ class StorageManager:
         attackDir = self._getAttackImageDir(attackID)
         os.makedirs(attackDir, exist_ok=True)
         return attackDir
-
-    @staticmethod
-    def saveTensorAsPng(tensor, filePath):
-        try:
-            imageArray = tensor.detach().cpu().clamp(0.0, 1.0).permute(1, 2, 0).numpy()
-            imageUint8 = (imageArray * 255.0).round().clip(0, 255).astype("uint8")
-            image = Image.fromarray(imageUint8)
-            image.save(filePath)
-            return filePath
-        except Exception as e:
-            print(f"Error saving PNG: {e}")
-            return None
-
-    @staticmethod
-    def loadPngAsTensor(filePath):
-        try:
-            image = Image.open(filePath)
-            imageArray = np.array(image, dtype=np.float32) / 255.0
-            tensor = torch.from_numpy(imageArray).permute(2, 0, 1)
-            return tensor
-        except Exception as e:
-            print(f"Error loading PNG: {e}")
-            return None
 
     def cleanupAttackImages(self, attackID=None):
         if attackID is None:
