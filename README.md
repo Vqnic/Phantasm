@@ -1,1 +1,1 @@
-# Phantasm - Adversarial AI Lab
+# Phantasm - An Adversarial AI Lab
