@@ -124,7 +124,99 @@ class Cifar10ResNet(nn.Module):
         return x
 
 
-def _buildSmallResnet18(spec, _progressCallback=None):
+class _RegNetXTransform(nn.Module):
+    def __init__(self, inChannels, outChannels, groups, stride):
+        super().__init__()
+        self.a = nn.Conv2d(inChannels, outChannels, kernel_size=1, bias=False)
+        self.a_bn = nn.BatchNorm2d(outChannels)
+        self.a_relu = nn.ReLU(inplace=True)
+        self.b = nn.Conv2d(
+            outChannels,
+            outChannels,
+            kernel_size=3,
+            stride=stride,
+            padding=1,
+            groups=groups,
+            bias=False,
+        )
+        self.b_bn = nn.BatchNorm2d(outChannels)
+        self.b_relu = nn.ReLU(inplace=True)
+        self.c = nn.Conv2d(outChannels, outChannels, kernel_size=1, bias=False)
+        self.c_bn = nn.BatchNorm2d(outChannels)
+
+    def forward(self, x):
+        x = self.a_relu(self.a_bn(self.a(x)))
+        x = self.b_relu(self.b_bn(self.b(x)))
+        return self.c_bn(self.c(x))
+
+
+class _RegNetXBottleneck(nn.Module):
+    def __init__(self, inChannels, outChannels, stride, groupWidth=16):
+        super().__init__()
+        if outChannels % groupWidth:
+            raise ValueError("RegNet-X stage widths must be divisible by the group width")
+        self.proj_block = inChannels != outChannels or stride != 1
+        if self.proj_block:
+            self.proj = nn.Conv2d(
+                inChannels, outChannels, kernel_size=1, stride=stride, bias=False
+            )
+            self.bn = nn.BatchNorm2d(outChannels)
+        self.f = _RegNetXTransform(
+            inChannels, outChannels, outChannels // groupWidth, stride
+        )
+        self.relu = nn.ReLU(inplace=True)
+
+    def forward(self, x):
+        identity = self.bn(self.proj(x)) if self.proj_block else x
+        return self.relu(identity + self.f(x))
+
+
+class _RegNetXStage(nn.Module):
+    def __init__(self, inChannels, outChannels, depth, stride):
+        super().__init__()
+        for index in range(depth):
+            self.add_module(
+                f"b{index + 1}",
+                _RegNetXBottleneck(
+                    inChannels if index == 0 else outChannels,
+                    outChannels,
+                    stride if index == 0 else 1,
+                ),
+            )
+
+    def forward(self, x):
+        for block in self.children():
+            x = block(x)
+        return x
+
+
+class _Cifar10RegNetX400MF(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.stem = nn.Sequential()
+        self.stem.add_module("conv", nn.Conv2d(3, 32, kernel_size=3, stride=1, padding=1, bias=False))
+        self.stem.add_module("bn", nn.BatchNorm2d(32))
+        self.stem.add_module("relu", nn.ReLU(inplace=True))
+        self.s1 = _RegNetXStage(32, 32, depth=1, stride=1)
+        self.s2 = _RegNetXStage(32, 64, depth=2, stride=2)
+        self.s3 = _RegNetXStage(64, 160, depth=7, stride=2)
+        self.s4 = _RegNetXStage(160, 384, depth=12, stride=2)
+        self.head = nn.Module()
+        self.head.add_module("avg_pool", nn.AdaptiveAvgPool2d((1, 1)))
+        self.head.add_module("fc", nn.Linear(384, 10))
+
+    def forward(self, x):
+        x = self.stem(x)
+        x = self.s1(x)
+        x = self.s2(x)
+        x = self.s3(x)
+        x = self.s4(x)
+        x = self.head.avg_pool(x)
+        x = torch.flatten(x, 1)
+        return self.head.fc(x)
+
+
+def _loadVerifiedCheckpoint(spec, progressCallback=None):
     checkpointPath = os.path.join(DATA_PATH, spec["checkpoint"])
     expectedSha256 = str(spec.get("sha256", "")).upper()
     if not os.path.isfile(checkpointPath):
@@ -134,13 +226,13 @@ def _buildSmallResnet18(spec, _progressCallback=None):
             raise ValueError("A checkpoint URL is required for a downloaded checkpoint")
         os.makedirs(os.path.dirname(checkpointPath), exist_ok=True)
         try:
-            if _progressCallback:
-                _progressCallback(0.0, f"Downloading model weights...")
+            if progressCallback:
+                progressCallback(0.0, "Downloading model weights...")
             torch.hub.download_url_to_file(
                 spec["checkpoint_url"], checkpointPath, hash_prefix=expectedSha256.lower(), progress=False
             )
-            if _progressCallback:
-                _progressCallback(1.0, f"Extracting model weights...")
+            if progressCallback:
+                progressCallback(1.0, "Extracting model weights...")
         except (OSError, RuntimeError, ValueError) as error:
             raise RuntimeError(f"Failed to download pretrained checkpoint: {error}") from error
     actualSha256 = validationUtils._computeSha256(checkpointPath)
@@ -154,6 +246,11 @@ def _buildSmallResnet18(spec, _progressCallback=None):
         checkpoint = torch.load(checkpointPath, map_location="cpu", weights_only=True)
     except (OSError, RuntimeError, ValueError) as error:
         raise RuntimeError("Failed to load pretrained checkpoint safely on CPU") from error
+    return checkpoint, actualSha256
+
+
+def _buildSmallResnet18(spec, _progressCallback=None):
+    checkpoint, actualSha256 = _loadVerifiedCheckpoint(spec, _progressCallback)
 
     if not validationUtils._is_state_dict(checkpoint):
         raise ValueError("Checkpoint is not a valid tensor state dictionary")
@@ -164,6 +261,20 @@ def _buildSmallResnet18(spec, _progressCallback=None):
         model.load_state_dict(checkpoint, strict=True)
     except RuntimeError as error:
         raise ValueError("Checkpoint is incompatible with the small-image ResNet-18 architecture") from error
+    return model, actualSha256
+
+
+def _buildCifar10RegNetX400MF(spec, _progressCallback=None):
+    checkpoint, actualSha256 = _loadVerifiedCheckpoint(spec, _progressCallback)
+    stateDict = checkpoint.get("state_dict") if isinstance(checkpoint, dict) else None
+    if not validationUtils._is_state_dict(stateDict):
+        raise ValueError("Checkpoint does not contain a valid tensor state dictionary")
+
+    model = _Cifar10RegNetX400MF()
+    try:
+        model.load_state_dict(stateDict, strict=True)
+    except RuntimeError as error:
+        raise ValueError("Checkpoint is incompatible with the CIFAR-10 RegNet-X-400MF architecture") from error
     return model, actualSha256
 
 
@@ -222,6 +333,7 @@ def _buildRobustBenchModel(spec, _progressCallback=None):
 
 _MODEL_BUILDERS = {
     "small_resnet18_no_maxpool": _buildSmallResnet18,
+    "cifar10_regnet_x_400mf": _buildCifar10RegNetX400MF,
     "torchvision": _buildTorchvisionModel,
     "robustbench": _buildRobustBenchModel,
 }
