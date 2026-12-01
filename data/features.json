@@ -59,6 +59,26 @@
                     "weights": "IMAGENET1K_V2"
                 }
             }
+        },
+        "REGNET-X-400MF": {
+            "description": "RegNetX-400MF",
+            "weights_by_dataset": {
+                "CIFAR-10": {
+                    "builder": "cifar10_regnet_x_400mf",
+                    "checkpoint": "pretrained_models/regnet_x_400mf_cifar10.bin",
+                    "checkpoint_url": "https://raw.githubusercontent.com/yhhhli/RegNet-Pytorch/6035ff822595338efec9a4de21134b134c7dcaa8/CIFAR10/checkpoints/regnet_400m_/model_best.pth.tar",
+                    "sha256": "36F84CEA429C7ABEEA590AE6DAEF8D13D82796AE0E80A6F2C0263F4D4A1F62E1",
+                    "mean": [0.491, 0.482, 0.447],
+                    "std": [0.247, 0.243, 0.262],
+                    "input_shape": [3, 32, 32],
+                    "num_classes": 10
+                },
+                "ImageNetV2": {
+                    "builder": "torchvision",
+                    "architecture": "regnet_x_400mf",
+                    "weights": "IMAGENET1K_V2"
+                }
+            }
         }
     },
     "supported_test_datasets": {
