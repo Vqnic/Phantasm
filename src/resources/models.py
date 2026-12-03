@@ -1,14 +1,15 @@
+import hashlib
 import os
+from collections.abc import Mapping
+from functools import lru_cache
 
-import streamlit as st
 import torch
 import torch.nn as nn
 from torchvision import models as tvModels
 
-import utils.featuresUtils as featuresUtils
-import utils.validationUtils as validationUtils
+from src.resources import catalog
 
-DATA_PATH = featuresUtils.DATA_PATH
+DATA_PATH = catalog.DATA_PATH
 
 
 class _NormalizedModel(torch.nn.Module):
@@ -216,6 +217,20 @@ class _Cifar10RegNetX400MF(nn.Module):
         return self.head.fc(x)
 
 
+def _is_state_dict(value):
+    if not isinstance(value, Mapping) or not value:
+        return False
+    return all(isinstance(name, str) and isinstance(tensor, torch.Tensor) for name, tensor in value.items())
+
+
+def _computeSha256(filePath):
+    hashObject = hashlib.sha256()
+    with open(filePath, "rb") as file:
+        for chunk in iter(lambda: file.read(1024 * 1024), b""):
+            hashObject.update(chunk)
+    return hashObject.hexdigest().upper()
+
+
 def _loadVerifiedCheckpoint(spec, progressCallback=None):
     checkpointPath = os.path.join(DATA_PATH, spec["checkpoint"])
     expectedSha256 = str(spec.get("sha256", "")).upper()
@@ -235,7 +250,7 @@ def _loadVerifiedCheckpoint(spec, progressCallback=None):
                 progressCallback(1.0, "Extracting model weights...")
         except (OSError, RuntimeError, ValueError) as error:
             raise RuntimeError(f"Failed to download pretrained checkpoint: {error}") from error
-    actualSha256 = validationUtils._computeSha256(checkpointPath)
+    actualSha256 = _computeSha256(checkpointPath)
     if expectedSha256 and actualSha256 != expectedSha256:
         raise ValueError(
             "Checkpoint checksum mismatch. "
@@ -252,7 +267,7 @@ def _loadVerifiedCheckpoint(spec, progressCallback=None):
 def _buildSmallResnet18(spec, _progressCallback=None):
     checkpoint, actualSha256 = _loadVerifiedCheckpoint(spec, _progressCallback)
 
-    if not validationUtils._is_state_dict(checkpoint):
+    if not _is_state_dict(checkpoint):
         raise ValueError("Checkpoint is not a valid tensor state dictionary")
 
     model = Cifar10ResNet([2, 2, 2, 2], numClasses=int(spec["num_classes"]))
@@ -267,7 +282,7 @@ def _buildSmallResnet18(spec, _progressCallback=None):
 def _buildCifar10RegNetX400MF(spec, _progressCallback=None):
     checkpoint, actualSha256 = _loadVerifiedCheckpoint(spec, _progressCallback)
     stateDict = checkpoint.get("state_dict") if isinstance(checkpoint, dict) else None
-    if not validationUtils._is_state_dict(stateDict):
+    if not _is_state_dict(stateDict):
         raise ValueError("Checkpoint does not contain a valid tensor state dictionary")
 
     model = _Cifar10RegNetX400MF()
@@ -281,7 +296,7 @@ def _buildCifar10RegNetX400MF(spec, _progressCallback=None):
 def _buildTorchvisionModel(spec, _progressCallback=None):
     if _progressCallback:
         _progressCallback(0.0, "Downloading model weights...")
-    architecture, weights = featuresUtils._resolveTorchvisionWeights(spec)
+    architecture, weights = catalog._resolveTorchvisionWeights(spec)
     try:
         stateDict = weights.get_state_dict(
             model_dir=os.path.join(DATA_PATH, "pretrained_models", "torchvision"),
@@ -305,43 +320,16 @@ def _buildTorchvisionModel(spec, _progressCallback=None):
     return model, None
 
 
-def _buildRobustBenchModel(spec, _progressCallback=None):
-    try:
-        from robustbench.utils import load_model
-    except ImportError as error:
-        raise RuntimeError(
-            "RobustBench or one of its dependencies is not installed. Install the project requirements."
-        ) from error
-
-    try:
-        if _progressCallback:
-            _progressCallback(0.0, "Downloading RobustBench model...")
-        model = load_model(
-            model_name=spec["model_name"],
-            dataset=spec["dataset"],
-            threat_model=spec["threat_model"],
-            model_dir=os.path.join(DATA_PATH, "pretrained_models", "robustbench"),
-        )
-        if _progressCallback:
-            _progressCallback(1.0, "Model ready...")
-    except (OSError, RuntimeError, ValueError, KeyError) as error:
-        raise RuntimeError(
-            f"Failed to load RobustBench model {spec['model_name']} for {spec['dataset']}: {error}"
-        ) from error
-    return model, None
-
-
 _MODEL_BUILDERS = {
     "small_resnet18_no_maxpool": _buildSmallResnet18,
     "cifar10_regnet_x_400mf": _buildCifar10RegNetX400MF,
     "torchvision": _buildTorchvisionModel,
-    "robustbench": _buildRobustBenchModel,
 }
 
 
-@st.cache_resource(show_spinner=False)
+@lru_cache(maxsize=2)
 def _loadModelCached(modelName, datasetName):
-    spec = featuresUtils.getModelSpec(modelName, datasetName)
+    spec = catalog.getModelSpec(modelName, datasetName)
     builder = _MODEL_BUILDERS.get(spec["builder"])
     if builder is None:
         raise ValueError(f"Unknown model builder '{spec['builder']}' for {modelName} on {datasetName}")
@@ -365,7 +353,7 @@ def _loadModelCached(modelName, datasetName):
         "outputShape": tuple(logits.shape),
         "numClasses": numClasses,
         "inputShape": inputShape,
-        "normalization": featuresUtils.getNormalization(spec),
+        "normalization": catalog.getNormalization(spec),
     }
 
 

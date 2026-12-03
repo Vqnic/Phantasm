@@ -1,11 +1,10 @@
 adversarial-robustness-toolbox==1.20.1
-autoattack @ git+https://github.com/fra31/auto-attack@a39220048b3c9f2cca9a4d3a54604793c68eca7e
 cleverhans==4.0.0
 foolbox==3.3.4
 streamlit==1.65.0
 torch==2.14.1
-torchvision
-plotly
-Pillow
-scipy
-robustbench==1.1.1
+torchvision==0.29.2
+plotly==7.1.0
+Pillow==12.3.0
+scipy==1.17.1
+numpy==2.4.6

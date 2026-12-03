@@ -4,7 +4,8 @@ from functools import lru_cache
 
 from torchvision import models as tvModels
 
-DATA_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data")
+from src.main import DATA_PATH
+
 FEATURES_PATH = os.path.join(DATA_PATH, "features.json")
 
 _WEIGHTS_REQUIRED_KEYS = ("builder", "input_shape", "num_classes")
@@ -61,10 +62,7 @@ def _loadFeaturesForVersion(fileVersion):
                 raise RuntimeError(f"features.json model '{modelName}' references unknown dataset '{datasetName}'")
             if weightsSpec.get("builder") == "torchvision":
                 _fillTorchvisionSpec(weightsSpec)
-            requiredKeys = _WEIGHTS_REQUIRED_KEYS
-            if weightsSpec.get("builder") == "robustbench":
-                requiredKeys += ("model_name", "dataset", "threat_model")
-            missing = [key for key in requiredKeys if key not in weightsSpec]
+            missing = [key for key in _WEIGHTS_REQUIRED_KEYS if key not in weightsSpec]
             if missing:
                 raise RuntimeError(
                     f"features.json weights for '{modelName}' on '{datasetName}' are missing: {', '.join(missing)}"

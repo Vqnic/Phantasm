@@ -4,21 +4,21 @@ import shutil
 import tarfile
 import urllib.request
 import zipfile
+from functools import lru_cache
 
-import streamlit as st
 from torch.utils.data import DataLoader
 from torchvision import datasets as tvDatasets
 from torchvision import transforms
 from torchvision.datasets import CIFAR10, CIFAR100, ImageFolder
 from torchvision.models import ResNet18_Weights
 
-import utils.featuresUtils as featuresUtils
+from src.resources import catalog
 
 CENTER_CROP_RATIO = 0.875
 
 
 def getDatasetNames():
-    return list(featuresUtils.getSupportedDatasets().keys())
+    return list(catalog.getSupportedDatasets().keys())
 
 
 def _datasetDirectory(datasetsRoot, datasetName):
@@ -71,7 +71,7 @@ def _isArchive(fileName):
 def ensureDatasetDownloaded(datasetName, datasetsRoot, progressCallback=None):
     # progressCallback(fraction, text) is called while downloading; does nothing if the data already exists.
     # spec["folder"] is the path (a folder, or a single file for plain downloads like .mat) that exists once ready.
-    spec = featuresUtils.getDatasetSpec(datasetName)
+    spec = catalog.getDatasetSpec(datasetName)
     _validateArguments(datasetsRoot, 0)
 
     datasetRoot = _datasetDirectory(datasetsRoot, datasetName)
@@ -207,10 +207,10 @@ _DATASET_LOADERS = {
 }
 
 
-@st.cache_resource(show_spinner=False)
+@lru_cache(maxsize=2)
 def loadTestLoader(datasetName, datasetsRoot, imageShape=None, batchSize=64, numWorkers=0):
     # imageShape is the (channels, height, width) images are resized to; defaults to the dataset's own shape.
-    spec = featuresUtils.getDatasetSpec(datasetName)
+    spec = catalog.getDatasetSpec(datasetName)
     datasetLoader = _DATASET_LOADERS.get(spec["loader"])
     if datasetLoader is None:
         raise ValueError(f"Unknown loader '{spec['loader']}' for dataset: {datasetName}")
