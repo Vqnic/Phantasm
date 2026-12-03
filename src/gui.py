@@ -345,7 +345,6 @@ def cancelAttacksDialog(jobId):
 
 
 def displaySavedSnapshots():
-    st.subheader("Saved Snapshots")
     if not attackConfig.projectName:
         st.caption("Select a project to manage snapshots.")
         return
@@ -357,7 +356,7 @@ def displaySavedSnapshots():
         st.session_state.snapshot_selection = ""
     if st.session_state.get("snapshot_selection", "") not in [""] + list(snapshotsById):
         st.session_state.snapshot_selection = ""
-    with st.container(border=True):
+    with st.container(border=False):
         selected = st.selectbox(
             "View snapshot",
             options=[""] + list(snapshotsById),
@@ -1112,9 +1111,9 @@ with st.sidebar:
             confirmDeleteProject(selectedProject)
         if attackConfig.projectName:
             st.caption("Changes are saved automatically.")
+        with st.expander("Saved Snapshots", expanded=False):
+            displaySavedSnapshots()
 
-    st.divider()
-    displaySavedSnapshots()
     st.divider()
     viewingSnapshot = st.session_state.get("viewingSnapshot")
     if viewingSnapshot:
@@ -1206,6 +1205,9 @@ with st.sidebar:
             if attackConfig.projectName and selectedDataset:
                 modelNames = catalog.getModelNamesForDataset(selectedDataset)
                 currentModel = attackConfig.config.get("model", "")
+                if currentModel and currentModel not in modelNames and not attacks_running:
+                    attackConfig.setModel("")
+                    currentModel = ""
                 if not modelNames:
                     st.warning(f"No models have weights for {selectedDataset}.")
                 else:
@@ -1386,4 +1388,3 @@ if results:
     graphs.displayResults(results)
     displayStatisticalTests(results)
     graphs.displayAttackExecutionTimes(results)
-
