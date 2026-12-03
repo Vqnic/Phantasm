@@ -25,10 +25,15 @@ Adversarial attacks can cause real world harm by compromising [autonomous drivin
   - Export generated images with ground truth labels for adversarial training
   - Visualize samples before and after perturbations were applied
 - All in an interactive and intuitive GUI
-  
 
 ### Built-In Datasets
 Phantasm lets you input your own datasets, but we also provide some sets for you to use:
 - [CIFAR-10 & CIFAR-100](https://cave.cs.toronto.edu/kriz/cifar.html)
 - [IMAGENETV2](https://huggingface.co/datasets/vaishaal/ImageNetV2)
 - [SVHN (Street View House Numbers)](https://ufldl.stanford.edu/housenumbers/)
+
+### Running Phantasm
+Start the worker and web interface together:
+```shell
+python -m src.main
+```

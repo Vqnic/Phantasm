@@ -8,4 +8,3 @@ torchvision
 plotly
 Pillow
 scipy
-robustbench==1.1.1
