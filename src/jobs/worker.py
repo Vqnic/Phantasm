@@ -7,7 +7,7 @@ import traceback
 from torch.utils.data import DataLoader, Subset
 
 import src.storageManager as storageManager
-from src.evaluation import evaluationRunner
+from src.evaluation import evaluationRunner, provenance
 from src.jobs.jobStore import JobCancelled
 from src.jobs.workerLock import WorkerLock
 from src.resources import catalog, datasets, models
@@ -37,7 +37,7 @@ def executeJob(store, job, evaluationStarted=None):
     def publishRun(runId, results, retainedImages, runConfig):
         store.publishRun(
             job["id"], runId,
-            lambda: project.commitRun(runId, results, retainedImages, runConfig),
+            lambda: project.commitRun(runId, results, retainedImages, runConfig, saveAsSnapshot=True),
         )
 
     def runStarted(runId):
@@ -52,7 +52,11 @@ def executeJob(store, job, evaluationStarted=None):
     progress(f"Preparing {datasetName}...")
     datasets.ensureDatasetDownloaded(datasetName, datasetsRoot)
     dataset, loader, classNames = datasets.loadTestLoader(
-        datasetName, datasetsRoot, imageShape=tuple(modelSpec["input_shape"]), numWorkers=0
+        datasetName,
+        datasetsRoot,
+        imageShape=tuple(modelSpec["input_shape"]),
+        numWorkers=0,
+        resizeSize=modelSpec.get("resize_size"),
     )
     if testSize == "Quick Test - 100 images":
         indices = list(range(min(100, len(dataset))))
@@ -67,14 +71,13 @@ def executeJob(store, job, evaluationStarted=None):
         "model": modelName,
         "datasetName": datasetName,
         "testSizeOption": testSize,
-        "dataLoaderNumWorkers": loader.num_workers,
         "datasetCount": len(indices),
         "datasetIndicesSignature": project.createDatasetIndicesSignature(indices),
+        "provenance": provenance.buildRunProvenance(modelName, datasetName, modelInfo, dataset),
     }
     return evaluationRunner.runEvaluation(
         project, config, loader, modelInfo["model"], modelInfo["normalization"], context,
         classNames, indices, progress, runStarted,
-        buttonClickStartTime=request.get("submittedPerf"),
         cancellationCheck=cancellationCheck, publishRun=publishRun,
     )
 

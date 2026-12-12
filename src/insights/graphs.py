@@ -2,6 +2,48 @@ import numpy as np
 import streamlit as st
 import plotly.graph_objects as go
 
+# One colour per attack, in order, shared by the charts so an attack keeps its colour across them.
+ATTACK_COLORS = [
+    "#ef4444",  # Bright Red
+    "#45B7D1",  # Bright Blue
+    "#FFA07A",  # Light Salmon
+    "#F7DC6F",  # Bright Yellow
+    "#BB8FCE",  # Bright Purple
+    "#A8E6CF",  # Light Green
+]
+FAILED_ATTACK_COLOR = "#6b7280"  # Grey
+
+# Chart sizing: room for the axes plus a fixed width per bar (or donut), so a run with few attacks gets narrow
+# charts that sit side by side, and a run with many attacks gets full-width charts.
+CHART_AXIS_WIDTH = 160
+CHART_WIDTH_PER_BAR = 100
+MIN_CHART_WIDTH = 440  # wide enough for the longest chart title
+FULL_WIDTH_FROM = 1000  # a chart at least this wide simply fills the page
+
+
+def chartWidth(barCount):
+    # Pixel width for a chart with barCount bars, or "stretch" once it would be about page-wide anyway.
+    width = max(MIN_CHART_WIDTH, CHART_AXIS_WIDTH + CHART_WIDTH_PER_BAR * barCount)
+    return "stretch" if width >= FULL_WIDTH_FROM else width
+
+
+def displayChartsInRows(charts):
+    # charts: (figure, barCount, plotly config or None) in display order. Narrow charts share wrapping rows
+    # (side by side while they fit); a full-width chart gets a line to itself, so order is kept either way.
+    row = []
+    for figure, barCount, config in charts + [(None, None, None)]:
+        width = chartWidth(barCount) if figure is not None else None
+        if figure is not None and width != "stretch":
+            row.append((figure, width, config))
+            continue
+        if row:
+            with st.container(horizontal=True, wrap=True, gap="medium"):
+                for rowFigure, rowWidth, rowConfig in row:
+                    st.plotly_chart(rowFigure, width=rowWidth, config=rowConfig)
+            row = []
+        if figure is not None:
+            st.plotly_chart(figure, width="stretch", config=config)
+
 
 def _heatColors(intensity):
     # Maps change intensity in [0, 1] to the "hot" ramp: black -> dark red -> red -> orange -> yellow -> white.
@@ -50,8 +92,9 @@ def buildDonutFigure(results):
     ]
 
     num_donuts = len(panels)
-    donut_width = max(0.08, 0.9 / num_donuts)
     gap = 0.01
+    # Share the full width between the donuts so they always fit, however many attacks there are.
+    donut_width = (1.0 - gap * (num_donuts - 1)) / num_donuts
     fig = go.Figure()
     annotations = []
     for index, (title, correct, total) in enumerate(panels):
@@ -63,8 +106,9 @@ def buildDonutFigure(results):
                 hole=0.65,
                 marker=dict(colors=["#22c55e", "#ef4444"]),
                 sort=False,
-                domain=dict(x=[start, start + donut_width], y=[0.2, 0.8]),
+                domain=dict(x=[start, min(1.0, start + donut_width)], y=[0.2, 0.8]),  # min() absorbs float rounding
                 textinfo="percent",
+                textposition="inside",  # outside labels collide with the neighbouring donut
                 showlegend=index == 0,
                 hovertemplate="<b>%{label}</b><br>%{value} samples (%{percent})<extra></extra>",
             )
@@ -74,13 +118,15 @@ def buildDonutFigure(results):
         )
     fig.update_layout(
         annotations=annotations,
-        margin=dict(t=15, b=50, l=0, r=15),
+        margin=dict(t=30, b=50, l=0, r=15),
         height=280,
+        # Legend above the donuts so it doesn't take width from them in a narrow chart.
+        legend=dict(orientation="h", x=0, y=1.12),
     )
     return fig
 
 def displayResults(results):
-    # Display only the attack accuracy comparison graph.
+    # The classification charts, each sized to its number of bars; narrow charts flow side by side.
     cleanAccuracy = results.get("cleanAccuracy", 0)
     attacks = results.get("attacks", [])
     
@@ -94,24 +140,13 @@ def displayResults(results):
         return
     
     with st.expander("Classification Breakdown", expanded=False):
-        # Display donut charts
-        st.plotly_chart(buildDonutFigure(results), use_container_width=True, config={"displayModeBar": False})
-        
-        # Pool of bright colors for each attack
-        bright_colors = [
-            "#ef4444",  # Bright Red
-            "#45B7D1",  # Bright Blue
-            "#FFA07A",  # Light Salmon
-            "#F7DC6F",  # Bright Yellow
-            "#BB8FCE",  # Bright Purple
-            "#A8E6CF",  # Light Green
-        ]
-        
+        charts = [(buildDonutFigure(results), len(attacks) + 1, {"displayModeBar": False})]
+
         attackLabels = [a.get("displayName", f"{a['attackLib']}<br>{a['attackName']}") for a in attacks]
         accuracies = [cleanAccuracy] + [a["robustAccuracy"] for a in attacks]
 
         # Green for clean, then cycle through bright colors for each attack
-        bar_colors = ["#22c55e"] + [bright_colors[i % len(bright_colors)] for i in range(len(attacks))]
+        bar_colors = ["#22c55e"] + [ATTACK_COLORS[i % len(ATTACK_COLORS)] for i in range(len(attacks))]
         
         fig = go.Figure(
             go.Bar(
@@ -127,7 +162,7 @@ def displayResults(results):
             yaxis=dict(title="Accuracy", range=[0, 1.1], tickformat=".0%"),
             xaxis=dict(title="Attack")
         )
-        st.plotly_chart(fig, use_container_width=True)
+        charts.append((fig, len(attacks) + 1, None))
 
         # Second graph: successful adversarial samples (originally correct, now misclassified) per attack
         successCounts = [a["flipped"] for a in attacks]
@@ -147,10 +182,11 @@ def displayResults(results):
             yaxis=dict(title="Successful Samples", range=[0, max(successCounts + [1]) * 1.1]),
             xaxis=dict(title="Attack")
         )
-        st.plotly_chart(countFig, use_container_width=True)
+        charts.append((countFig, len(attacks), None))
 
         # Third graph: average probability the model assigns to the true class, before and after each attack
-        if all("advTrueConfidence" in a for a in attacks):
+        hasConfidence = all("advTrueConfidence" in a for a in attacks)
+        if hasConfidence:
             trueConfidences = [attacks[0]["cleanTrueConfidence"]] + [a["advTrueConfidence"] for a in attacks]
             confidenceFig = go.Figure(
                 go.Bar(
@@ -166,173 +202,118 @@ def displayResults(results):
                 yaxis=dict(title="Average Confidence", range=[0, 1.1], tickformat=".0%"),
                 xaxis=dict(title="Attack")
             )
-            st.plotly_chart(confidenceFig, use_container_width=True)
-        else:
+            charts.append((confidenceFig, len(attacks) + 1, None))
+
+        displayChartsInRows(charts)
+        if not hasConfidence:
             st.info("Click Run Attacks again to see the average confidence chart.")
 
 
 def displayAttackExecutionTimes(results):
+    # How long each attack took to generate its adversarial examples, plus where the run's time went by stage.
     timingEntries = results.get("attackTimings", {}) if isinstance(results, dict) else {}
-    timingSummary = results.get("timingSummary", {}) if isinstance(results, dict) else {}
     if not isinstance(timingEntries, dict) or not timingEntries:
         return
 
     with st.expander("Execution Time Breakdown", expanded=False):
-        if isinstance(timingSummary, dict) and timingSummary:
-            buttonToEvaluationLatencySeconds = timingSummary.get("buttonToEvaluationLatencySeconds")
-            evaluationComputeSeconds = timingSummary.get("evaluationComputeSeconds")
-            totalButtonToCompletionSeconds = timingSummary.get("totalButtonToCompletionSeconds")
-            dataLoaderNumWorkers = timingSummary.get("dataLoaderNumWorkers")
-
-            if not isinstance(evaluationComputeSeconds, (int, float)):
-                evaluationComputeSeconds = timingSummary.get("totalEvaluationSeconds")
-            if not isinstance(totalButtonToCompletionSeconds, (int, float)):
-                totalButtonToCompletionSeconds = timingSummary.get("totalEvaluationSeconds")
-
-            attackGenerationSeconds = timingSummary.get("attackGenerationSeconds")
-            otherEvaluationSeconds = timingSummary.get("otherEvaluationSeconds")
-            detailedStageTimings = timingSummary.get("detailedStageTimings", {})
-            unaccountedEvaluationOverheadSeconds = timingSummary.get("unaccountedEvaluationOverheadSeconds")
-            timingBoundaryResidualSeconds = timingSummary.get("timingBoundaryResidualSeconds")
-            stageAccountingResidualSeconds = timingSummary.get("stageAccountingResidualSeconds")
-            functionWallClockDiagnostics = timingSummary.get("functionWallClockDiagnostics", [])
-            outsideAttackAndHelperFunctionsSeconds = timingSummary.get("outsideAttackAndHelperFunctionsSeconds")
-
-            if isinstance(totalButtonToCompletionSeconds, (int, float)):
-                st.markdown(f"**Total Button-to-Completion Time:** {totalButtonToCompletionSeconds:.2f} seconds")
-            else:
-                st.markdown("**Total Button-to-Completion Time:** N/A (button timestamp unavailable)")
-
-            if isinstance(buttonToEvaluationLatencySeconds, (int, float)):
-                st.markdown(f"**Button-to-Evaluation Latency:** {buttonToEvaluationLatencySeconds:.2f} seconds")
-            else:
-                st.markdown("**Button-to-Evaluation Latency:** N/A (button timestamp unavailable)")
-
-            if isinstance(evaluationComputeSeconds, (int, float)):
-                st.markdown(f"**Evaluation Compute Time:** {evaluationComputeSeconds:.2f} seconds")
-
-            if isinstance(dataLoaderNumWorkers, int):
-                st.markdown(f"**DataLoader Workers Used:** {dataLoaderNumWorkers}")
-
-            if isinstance(attackGenerationSeconds, (int, float)):
-                st.markdown(f"**Total Attack Generation Time:** {attackGenerationSeconds:.2f} seconds")
-            if isinstance(otherEvaluationSeconds, (int, float)):
-                st.markdown(f"**Other Evaluation Processing Time:** {otherEvaluationSeconds:.2f} seconds")
-
-            if isinstance(timingBoundaryResidualSeconds, (int, float)):
-                st.caption(
-                    "Timing boundary check delta "
-                    f"(Button-to-Evaluation Latency + Evaluation Compute Time - Total Button-to-Completion Time): "
-                    f"{(-timingBoundaryResidualSeconds):.6f} seconds"
-                )
-            if isinstance(stageAccountingResidualSeconds, (int, float)):
-                st.caption(
-                    "Stage accounting check delta "
-                    f"(Detailed Stages + Unaccounted Evaluation Overhead - Evaluation Compute Time): "
-                    f"{(-stageAccountingResidualSeconds):.6f} seconds"
-                )
-
-            if isinstance(evaluationComputeSeconds, (int, float)) and evaluationComputeSeconds > 0 and isinstance(detailedStageTimings, dict):
-                stageRows = [
-                    {
-                        "Processing stage": "Attack Generation",
-                        "Duration (seconds)": detailedStageTimings.get("attackGenerationSeconds", 0.0),
-                    },
-                    {
-                        "Processing stage": "Clean Model Inference / Baseline Predictions",
-                        "Duration (seconds)": detailedStageTimings.get("cleanModelInferenceSeconds", 0.0),
-                    },
-                    {
-                        "Processing stage": "Adversarial Model Inference",
-                        "Duration (seconds)": detailedStageTimings.get("adversarialModelInferenceSeconds", 0.0),
-                    },
-                    {
-                        "Processing stage": "Accuracy and Metric Calculations",
-                        "Duration (seconds)": detailedStageTimings.get("accuracyMetricCalculationSeconds", 0.0),
-                    },
-                    {
-                        "Processing stage": "Image Pair Retention / Processing",
-                        "Duration (seconds)": detailedStageTimings.get("imagePairRetentionProcessingSeconds", 0.0),
-                    },
-                    {
-                        "Processing stage": "Batch Preparation / Tensor Transfers",
-                        "Duration (seconds)": detailedStageTimings.get("batchPreparationSeconds", 0.0),
-                    },
-                    {
-                        "Processing stage": "DataLoader Batch Fetch / Iteration Wait",
-                        "Duration (seconds)": detailedStageTimings.get("dataLoaderFetchSeconds", 0.0),
-                    },
-                    {
-                        "Processing stage": "Model Preparation / Wrapping",
-                        "Duration (seconds)": detailedStageTimings.get("modelPreparationSeconds", 0.0),
-                    },
-                    {
-                        "Processing stage": "Evaluation Orchestration / Result Assembly",
-                        "Duration (seconds)": detailedStageTimings.get("evaluationOrchestrationSeconds", 0.0),
-                    },
-                    {
-                        "Processing stage": "Unaccounted Evaluation Overhead",
-                        "Duration (seconds)": float(unaccountedEvaluationOverheadSeconds or 0.0),
-                    },
-                ]
-
-                tableRows = []
-                for row in stageRows:
-                    durationValue = float(row["Duration (seconds)"])
-                    percentOfTotal = (durationValue / evaluationComputeSeconds) * 100.0
-                    tableRows.append(
-                        {
-                            "Processing stage": row["Processing stage"],
-                            "Duration in seconds": f"{durationValue:.2f}",
-                            "Percentage of evaluation compute time": f"{percentOfTotal:.2f}%",
-                        }
-                    )
-
-                st.table(tableRows)
-
-                if isinstance(functionWallClockDiagnostics, list) and functionWallClockDiagnostics:
-                    diagnosticRows = []
-                    for row in functionWallClockDiagnostics:
-                        functionName = str(row.get("functionName", ""))
-                        totalFunctionSeconds = float(row.get("totalFunctionSeconds", 0.0))
-                        internallyMeasuredSeconds = float(row.get("internallyMeasuredSeconds", 0.0))
-                        unmeasuredInternalSeconds = float(row.get("unmeasuredInternalSeconds", 0.0))
-                        dataLoaderPassCount = int(row.get("dataLoaderPassCount", 0))
-                        diagnosticRows.append(
-                            {
-                                "Function name": functionName,
-                                "DataLoader passes": dataLoaderPassCount,
-                                "Total function duration (s)": f"{totalFunctionSeconds:.2f}",
-                                "Internally measured time (s)": f"{internallyMeasuredSeconds:.2f}",
-                                "Unmeasured internal time (s)": f"{unmeasuredInternalSeconds:.2f}",
-                            }
-                        )
-
-                    st.markdown("**Whole-Function Diagnostics**")
-                    st.table(diagnosticRows)
-
-                if isinstance(outsideAttackAndHelperFunctionsSeconds, (int, float)):
-                    st.markdown(
-                        "**Remaining Time Outside Attack Generation and Helper Functions:** "
-                        f"{outsideAttackAndHelperFunctionsSeconds:.2f} seconds"
-                    )
-
-        timingRows = []
-        for timingInfo in timingEntries.values():
-            displayName = timingInfo.get("displayName") or f"{timingInfo.get('attackLib', '')} {timingInfo.get('attackName', '')}"
-            status = timingInfo.get("status", "unknown")
+        # A chart only helps to compare attacks; a single attack's time is shown as text.
+        if len(timingEntries) > 1:
+            st.plotly_chart(buildAttackTimeFigure(timingEntries), width=chartWidth(len(timingEntries)))
+        else:
+            timingInfo = next(iter(timingEntries.values()))
+            name = timingInfo.get("displayName") or f"{timingInfo.get('attackLib', '')} {timingInfo.get('attackName', '')}"
             elapsedSeconds = timingInfo.get("executionTimeSeconds")
-            durationText = f"{elapsedSeconds:.2f} seconds" if isinstance(elapsedSeconds, (int, float)) else "N/A"
-            if status != "completed":
-                durationText = f"Failed ({durationText})"
+            elapsedText = f"{elapsedSeconds:.2f} seconds" if isinstance(elapsedSeconds, (int, float)) else "not recorded"
+            failedText = " (failed)" if timingInfo.get("status") != "completed" else ""
+            st.markdown(f"**{name}** attack generation time: {elapsedText}{failedText}")
+        displayProcessingStageTable(results.get("timingSummary", {}))
 
-            timingRows.append(
-                {
-                    "Attack": displayName,
-                    "Library": timingInfo.get("attackLib", ""),
-                    "Duration": durationText,
-                }
-            )
 
-        for row in timingRows:
-            st.markdown(f"- **{row['Attack']}** ({row['Library']}): Attack Generation Time: {row['Duration']}")
+def buildAttackTimeFigure(timingEntries):
+    # One bar per attack with its generation time in seconds; failed attacks are grey and labelled.
+    names, seconds, labels, colors = [], [], [], []
+    for index, timingInfo in enumerate(timingEntries.values()):
+        elapsedSeconds = timingInfo.get("executionTimeSeconds")
+        elapsedSeconds = float(elapsedSeconds) if isinstance(elapsedSeconds, (int, float)) else 0.0
+        failed = timingInfo.get("status") != "completed"
+        names.append(timingInfo.get("displayName") or f"{timingInfo.get('attackLib', '')} {timingInfo.get('attackName', '')}")
+        seconds.append(elapsedSeconds)
+        labels.append(f"{elapsedSeconds:.2f}s" + (" (failed)" if failed else ""))
+        colors.append(FAILED_ATTACK_COLOR if failed else ATTACK_COLORS[index % len(ATTACK_COLORS)])
+
+    fig = go.Figure(go.Bar(x=names, y=seconds, marker_color=colors, text=labels, textposition="outside"))
+    fig.update_layout(
+        title="Attack Generation Time",
+        yaxis=dict(title="Seconds", range=[0, max(seconds) * 1.2 if max(seconds) > 0 else 1]),
+        xaxis=dict(title="Attack"),
+    )
+    return fig
+
+
+def displayProcessingStageTable(timingSummary):
+    # Where the run's evaluation time went, by processing stage, as a share of the total.
+    if not isinstance(timingSummary, dict):
+        return
+    evaluationComputeSeconds = timingSummary.get("evaluationComputeSeconds")
+    detailedStageTimings = timingSummary.get("detailedStageTimings", {})
+    unaccountedEvaluationOverheadSeconds = timingSummary.get("unaccountedEvaluationOverheadSeconds")
+    if not (isinstance(evaluationComputeSeconds, (int, float)) and evaluationComputeSeconds > 0
+            and isinstance(detailedStageTimings, dict)):
+        return
+
+    stageRows = [
+        {
+            "Processing stage": "Attack Generation",
+            "Duration (seconds)": detailedStageTimings.get("attackGenerationSeconds", 0.0),
+        },
+        {
+            "Processing stage": "Clean Model Inference / Baseline Predictions",
+            "Duration (seconds)": detailedStageTimings.get("cleanModelInferenceSeconds", 0.0),
+        },
+        {
+            "Processing stage": "Adversarial Model Inference",
+            "Duration (seconds)": detailedStageTimings.get("adversarialModelInferenceSeconds", 0.0),
+        },
+        {
+            "Processing stage": "Accuracy and Metric Calculations",
+            "Duration (seconds)": detailedStageTimings.get("accuracyMetricCalculationSeconds", 0.0),
+        },
+        {
+            "Processing stage": "Image Pair Retention / Processing",
+            "Duration (seconds)": detailedStageTimings.get("imagePairRetentionProcessingSeconds", 0.0),
+        },
+        {
+            "Processing stage": "Batch Preparation / Tensor Transfers",
+            "Duration (seconds)": detailedStageTimings.get("batchPreparationSeconds", 0.0),
+        },
+        {
+            "Processing stage": "DataLoader Batch Fetch / Iteration Wait",
+            "Duration (seconds)": detailedStageTimings.get("dataLoaderFetchSeconds", 0.0),
+        },
+        {
+            "Processing stage": "Model Preparation / Wrapping",
+            "Duration (seconds)": detailedStageTimings.get("modelPreparationSeconds", 0.0),
+        },
+        {
+            "Processing stage": "Evaluation Orchestration / Result Assembly",
+            "Duration (seconds)": detailedStageTimings.get("evaluationOrchestrationSeconds", 0.0),
+        },
+        {
+            "Processing stage": "Unaccounted Evaluation Overhead",
+            "Duration (seconds)": float(unaccountedEvaluationOverheadSeconds or 0.0),
+        },
+    ]
+
+    tableRows = []
+    for row in stageRows:
+        durationValue = float(row["Duration (seconds)"])
+        percentOfTotal = (durationValue / evaluationComputeSeconds) * 100.0
+        tableRows.append(
+            {
+                "Processing stage": row["Processing stage"],
+                "Duration in seconds": f"{durationValue:.2f}",
+                "Percentage of evaluation compute time": f"{percentOfTotal:.2f}%",
+            }
+        )
+
+    st.table(tableRows)

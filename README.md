@@ -29,8 +29,11 @@ Adversarial attacks can cause real world harm by compromising [autonomous drivin
 ### Built-In Datasets
 Phantasm lets you input your own datasets, but we also provide some sets for you to use:
 - [CIFAR-10 & CIFAR-100](https://cave.cs.toronto.edu/kriz/cifar.html)
-- [IMAGENETV2](https://huggingface.co/datasets/vaishaal/ImageNetV2)
 - [SVHN (Street View House Numbers)](https://ufldl.stanford.edu/housenumbers/)
+- [ImageNet (ILSVRC 2012) validation set](https://image-net.org/challenges/LSVRC/2012/2012-downloads.php), provided locally.
+- [IMAGENETV2](https://huggingface.co/datasets/vaishaal/ImageNetV2)
+
+All datasets except ImageNet download automatically the first time they are used.
 
 ### Running Phantasm
 Start the worker and web interface together:

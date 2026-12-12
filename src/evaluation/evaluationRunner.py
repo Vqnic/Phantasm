@@ -7,7 +7,7 @@ from src.jobs.jobStore import JobCancelled
 
 
 def runEvaluation(attackConfig, runConfig, dataLoader, model, normalization, evaluationContext,
-                  datasetClassNames, datasetIndices, progress, runStarted, buttonClickStartTime=None,
+                  datasetClassNames, datasetIndices, progress, runStarted,
                   cancellationCheck=None, publishRun=None):
     attacks = runConfig.get("attacks", [])
     if not attacks:
@@ -34,42 +34,6 @@ def runEvaluation(attackConfig, runConfig, dataLoader, model, normalization, eva
         "modelPreparationSeconds": 0.0,
         "evaluationOrchestrationSeconds": 0.0,
     }
-    internalStageKeys = [
-        "cleanModelInferenceSeconds",
-        "adversarialModelInferenceSeconds",
-        "accuracyMetricCalculationSeconds",
-        "imagePairRetentionProcessingSeconds",
-        "batchPreparationSeconds",
-        "dataLoaderFetchSeconds",
-        "modelPreparationSeconds",
-    ]
-    functionWallClockDiagnostics = {
-        "evaluateCleanAccuracy": {
-            "functionName": "evaluateCleanAccuracy",
-            "callCount": 0,
-            "totalFunctionSeconds": 0.0,
-            "internallyMeasuredSeconds": 0.0,
-        },
-        "evaluateAttackOutcome": {
-            "functionName": "evaluateAttackOutcome",
-            "callCount": 0,
-            "totalFunctionSeconds": 0.0,
-            "internallyMeasuredSeconds": 0.0,
-        },
-        "collectRetainedImagePairs": {
-            "functionName": "collectRetainedImagePairs",
-            "callCount": 0,
-            "totalFunctionSeconds": 0.0,
-            "internallyMeasuredSeconds": 0.0,
-        },
-    }
-
-    def snapshotInternalStageTimings():
-        return {key: float(stageTimings.get(key, 0.0)) for key in internalStageKeys}
-
-    def calculateInternalStageDeltaSeconds(beforeSnapshot, afterSnapshot):
-        return sum(float(afterSnapshot.get(key, 0.0)) - float(beforeSnapshot.get(key, 0.0)) for key in internalStageKeys)
-
     totalAttackGenerationSeconds = 0.0
     retainedImageCollections = {
         "evaluationContext": evaluationContext,
@@ -85,10 +49,6 @@ def runEvaluation(attackConfig, runConfig, dataLoader, model, normalization, eva
         progress("Evaluating clean accuracy...")
         stageTimings["evaluationOrchestrationSeconds"] += time.perf_counter() - orchestrationStart
 
-        cleanBeforeSnapshot = snapshotInternalStageTimings()
-        if useCudaTiming:
-            torch.cuda.synchronize()
-        cleanFunctionStart = time.perf_counter()
         cleanAccuracy = attacker.evaluateCleanAccuracy(
             model,
             dataLoader,
@@ -97,14 +57,6 @@ def runEvaluation(attackConfig, runConfig, dataLoader, model, normalization, eva
             timingCollector=stageTimings,
             cancellationCheck=cancellationCheck,
         )
-        if useCudaTiming:
-            torch.cuda.synchronize()
-        cleanFunctionElapsed = time.perf_counter() - cleanFunctionStart
-        cleanAfterSnapshot = snapshotInternalStageTimings()
-        cleanInternalDelta = calculateInternalStageDeltaSeconds(cleanBeforeSnapshot, cleanAfterSnapshot)
-        functionWallClockDiagnostics["evaluateCleanAccuracy"]["callCount"] += 1
-        functionWallClockDiagnostics["evaluateCleanAccuracy"]["totalFunctionSeconds"] += cleanFunctionElapsed
-        functionWallClockDiagnostics["evaluateCleanAccuracy"]["internallyMeasuredSeconds"] += cleanInternalDelta
 
         orchestrationStart = time.perf_counter()
         results["cleanAccuracy"] = cleanAccuracy
@@ -134,10 +86,6 @@ def runEvaluation(attackConfig, runConfig, dataLoader, model, normalization, eva
                 elapsedSeconds = time.perf_counter() - attackStartTime
                 totalAttackGenerationSeconds += elapsedSeconds
 
-                outcomeBeforeSnapshot = snapshotInternalStageTimings()
-                if useCudaTiming:
-                    torch.cuda.synchronize()
-                outcomeFunctionStart = time.perf_counter()
                 outcome, predictions = attacker.evaluateAttackOutcome(
                     model,
                     dataLoader,
@@ -147,20 +95,7 @@ def runEvaluation(attackConfig, runConfig, dataLoader, model, normalization, eva
                     timingCollector=stageTimings,
                     cancellationCheck=cancellationCheck,
                 )
-                if useCudaTiming:
-                    torch.cuda.synchronize()
-                outcomeFunctionElapsed = time.perf_counter() - outcomeFunctionStart
-                outcomeAfterSnapshot = snapshotInternalStageTimings()
-                outcomeInternalDelta = calculateInternalStageDeltaSeconds(outcomeBeforeSnapshot, outcomeAfterSnapshot)
-                functionWallClockDiagnostics["evaluateAttackOutcome"]["callCount"] += 1
-                functionWallClockDiagnostics["evaluateAttackOutcome"]["totalFunctionSeconds"] += outcomeFunctionElapsed
-                functionWallClockDiagnostics["evaluateAttackOutcome"]["internallyMeasuredSeconds"] += outcomeInternalDelta
 
-                retentionBeforeSnapshot = snapshotInternalStageTimings()
-                if useCudaTiming:
-                    torch.cuda.synchronize()
-                retentionFunctionStart = time.perf_counter()
-                        
                 # Initialize storage directory for this attack within the staged run
                 attackImageDir = attackConfig.getRunImageDir(runId, attack["attackID"])
                         
@@ -174,14 +109,6 @@ def runEvaluation(attackConfig, runConfig, dataLoader, model, normalization, eva
                     timingCollector=stageTimings,
                     cancellationCheck=cancellationCheck,
                 )
-                if useCudaTiming:
-                    torch.cuda.synchronize()
-                retentionFunctionElapsed = time.perf_counter() - retentionFunctionStart
-                retentionAfterSnapshot = snapshotInternalStageTimings()
-                retentionInternalDelta = calculateInternalStageDeltaSeconds(retentionBeforeSnapshot, retentionAfterSnapshot)
-                functionWallClockDiagnostics["collectRetainedImagePairs"]["callCount"] += 1
-                functionWallClockDiagnostics["collectRetainedImagePairs"]["totalFunctionSeconds"] += retentionFunctionElapsed
-                functionWallClockDiagnostics["collectRetainedImagePairs"]["internallyMeasuredSeconds"] += retentionInternalDelta
 
                 retainedImageCollections["byAttackID"][str(attack["attackID"])] = {
                     "attackID": attack["attackID"],
@@ -241,13 +168,8 @@ def runEvaluation(attackConfig, runConfig, dataLoader, model, normalization, eva
         evaluationEndTime = time.perf_counter()
         evaluationComputeSeconds = evaluationEndTime - evaluationStartTime
 
-        buttonToEvaluationLatencySeconds = None
-        totalButtonToCompletionSeconds = None
-        if isinstance(buttonClickStartTime, (int, float)):
-            buttonToEvaluationLatencySeconds = evaluationStartTime - buttonClickStartTime
-            totalButtonToCompletionSeconds = evaluationEndTime - buttonClickStartTime
-
-        otherEvaluationSeconds = evaluationComputeSeconds - totalAttackGenerationSeconds
+        # Per-stage durations for the processing-stage table on the Results page. Per-attack times are in
+        # results["attackTimings"].
         detailedStageTimings = {
             "attackGenerationSeconds": totalAttackGenerationSeconds,
             "cleanModelInferenceSeconds": float(stageTimings.get("cleanModelInferenceSeconds", 0.0)),
@@ -259,75 +181,18 @@ def runEvaluation(attackConfig, runConfig, dataLoader, model, normalization, eva
             "modelPreparationSeconds": float(stageTimings.get("modelPreparationSeconds", 0.0)),
             "evaluationOrchestrationSeconds": float(stageTimings.get("evaluationOrchestrationSeconds", 0.0)),
         }
-        accountedStageSeconds = sum(detailedStageTimings.values())
-        unaccountedEvaluationOverheadSeconds = evaluationComputeSeconds - accountedStageSeconds
-
-        timingBoundaryResidualSeconds = None
-        if (
-            isinstance(totalButtonToCompletionSeconds, (int, float))
-            and isinstance(buttonToEvaluationLatencySeconds, (int, float))
-        ):
-            timingBoundaryResidualSeconds = totalButtonToCompletionSeconds - (
-                buttonToEvaluationLatencySeconds + evaluationComputeSeconds
-            )
-
-        stageAccountingResidualSeconds = evaluationComputeSeconds - (
-            accountedStageSeconds + unaccountedEvaluationOverheadSeconds
-        )
-
-        functionDiagnosticRows = []
-        for functionKey in [
-            "evaluateCleanAccuracy",
-            "evaluateAttackOutcome",
-            "collectRetainedImagePairs",
-        ]:
-            info = functionWallClockDiagnostics.get(functionKey, {})
-            totalFunctionSeconds = float(info.get("totalFunctionSeconds", 0.0))
-            internallyMeasuredSeconds = float(info.get("internallyMeasuredSeconds", 0.0))
-            functionDiagnosticRows.append(
-                {
-                    "functionName": info.get("functionName", functionKey),
-                    "dataLoaderPassCount": int(info.get("callCount", 0)),
-                    "totalFunctionSeconds": totalFunctionSeconds,
-                    "internallyMeasuredSeconds": internallyMeasuredSeconds,
-                    "unmeasuredInternalSeconds": totalFunctionSeconds - internallyMeasuredSeconds,
-                }
-            )
-
-        functionTotalsCombinedSeconds = sum(row["totalFunctionSeconds"] for row in functionDiagnosticRows)
-        outsideAttackAndHelperFunctionsSeconds = (
-            evaluationComputeSeconds - (totalAttackGenerationSeconds + functionTotalsCombinedSeconds)
-        )
-
         results["timingSummary"] = {
-            "buttonToEvaluationLatencySeconds": buttonToEvaluationLatencySeconds,
             "evaluationComputeSeconds": evaluationComputeSeconds,
-            "totalButtonToCompletionSeconds": totalButtonToCompletionSeconds,
-            "totalEvaluationSeconds": totalButtonToCompletionSeconds,
-            "dataLoaderNumWorkers": int(getattr(dataLoader, "num_workers", 0)),
-            "attackGenerationSeconds": totalAttackGenerationSeconds,
-            "otherEvaluationSeconds": otherEvaluationSeconds,
             "detailedStageTimings": detailedStageTimings,
-            "accountedStageSeconds": accountedStageSeconds,
-            "unaccountedEvaluationOverheadSeconds": unaccountedEvaluationOverheadSeconds,
-            "timingBoundaryResidualSeconds": timingBoundaryResidualSeconds,
-            "stageAccountingResidualSeconds": stageAccountingResidualSeconds,
-            "functionWallClockDiagnostics": functionDiagnosticRows,
-            "outsideAttackAndHelperFunctionsSeconds": outsideAttackAndHelperFunctionsSeconds,
-            "completedAttackCount": sum(
-                1 for info in results["attackTimings"].values() if info.get("status") == "completed"
-            ),
-            "failedAttackCount": sum(
-                1 for info in results["attackTimings"].values() if info.get("status") == "failed"
-            ),
+            "unaccountedEvaluationOverheadSeconds": evaluationComputeSeconds - sum(detailedStageTimings.values()),
         }
-        
+
         if not results["attacks"]:
             raise RuntimeError("No attacks completed successfully; the previous results were preserved.")
         if publishRun:
             publishRun(runId, results, retainedImageCollections, runConfig)
         else:
-            attackConfig.commitRun(runId, results, retainedImageCollections, runConfig)
+            attackConfig.commitRun(runId, results, retainedImageCollections, runConfig, saveAsSnapshot=True)
 
         return runId
 

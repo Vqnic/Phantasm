@@ -3,6 +3,11 @@
         "RESNET-18": {
             "description": "ResNet-18",
             "weights_by_dataset": {
+                "ImageNet": {
+                    "builder": "torchvision",
+                    "architecture": "resnet18",
+                    "weights": "IMAGENET1K_V1"
+                },
                 "ImageNetV2": {
                     "builder": "torchvision",
                     "architecture": "resnet18",
@@ -43,6 +48,11 @@
         "REGNET-Y-400MF": {
             "description": "RegNetY-400MF",
             "weights_by_dataset": {
+                "ImageNet": {
+                    "builder": "torchvision",
+                    "architecture": "regnet_y_400mf",
+                    "weights": "IMAGENET1K_V2"
+                },
                 "ImageNetV2": {
                     "builder": "torchvision",
                     "architecture": "regnet_y_400mf",
@@ -53,6 +63,11 @@
         "REGNET-Y-800MF": {
             "description": "RegNetY-800MF",
             "weights_by_dataset": {
+                "ImageNet": {
+                    "builder": "torchvision",
+                    "architecture": "regnet_y_800mf",
+                    "weights": "IMAGENET1K_V2"
+                },
                 "ImageNetV2": {
                     "builder": "torchvision",
                     "architecture": "regnet_y_800mf",
@@ -72,6 +87,11 @@
                     "std": [0.247, 0.243, 0.262],
                     "input_shape": [3, 32, 32],
                     "num_classes": 10
+                },
+                "ImageNet": {
+                    "builder": "torchvision",
+                    "architecture": "regnet_x_400mf",
+                    "weights": "IMAGENET1K_V2"
                 },
                 "ImageNetV2": {
                     "builder": "torchvision",
@@ -114,6 +134,22 @@
             "shape": [3, 32, 32],
             "classes": 10,
             "count": 26032
+        },
+        "ImageNet": {
+            "description": "ImageNet (ILSVRC 2012) validation set, provided locally",
+            "source": "local",
+            "local_files": ["ILSVRC2012_devkit_t12.tar.gz", "ILSVRC2012_img_val.tar"],
+            "local_instructions": "ImageNet needs a free image-net.org account and acceptance of its terms of access, so it is not downloaded automatically.",
+            "download_page": "https://image-net.org/challenges/LSVRC/2012/2012-downloads.php",
+            "loader": "torchvision",
+            "torchvision_class": "ImageNet",
+            "torchvision_kwargs": {"split": "val"},
+            "class_names_from_weights": "ResNet18_Weights.IMAGENET1K_V1",
+            "crop_to_target": true,
+            "folder": "val",
+            "shape": [3, 224, 224],
+            "classes": 1000,
+            "count": 50000
         },
         "ImageNetV2": {
             "description": "ImageNetV2 dataset",

@@ -18,7 +18,7 @@ def main():
     uiProcess = None
     try:
         store = JobStore(project.workspacePath)
-        gui = os.path.join(os.path.dirname(os.path.abspath(__file__)), "gui.py")
+        gui = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ui", "gui.py")
         uiProcess = subprocess.Popen([sys.executable, "-m", "streamlit", "run", gui, *sys.argv[1:]])
         runWorker(store, uiProcess)
     except KeyboardInterrupt:

@@ -9,7 +9,11 @@ from src.main import DATA_PATH
 FEATURES_PATH = os.path.join(DATA_PATH, "features.json")
 
 _WEIGHTS_REQUIRED_KEYS = ("builder", "input_shape", "num_classes")
-_DATASET_REQUIRED_KEYS = ("loader", "url", "archive", "folder", "shape", "classes", "count")
+_DATASET_REQUIRED_KEYS = ("loader", "folder", "shape", "classes", "count")
+# Downloaded datasets are fetched from "url"; local datasets ("source": "local") are files the user
+# places in data/datasets/<name>/ themselves and are listed in "local_files".
+_DOWNLOADED_DATASET_REQUIRED_KEYS = ("url", "archive")
+_LOCAL_DATASET_REQUIRED_KEYS = ("local_files",)
 
 
 def _resolveTorchvisionWeights(spec):
@@ -30,6 +34,10 @@ def _fillTorchvisionSpec(spec):
     cropSize = preset.crop_size[0] if isinstance(preset.crop_size, (list, tuple)) else preset.crop_size
     spec.setdefault("num_classes", len(weights.meta["categories"]))
     spec.setdefault("input_shape", [3, int(cropSize), int(cropSize)])
+    # The short-side resize applied before the center crop differs between weights
+    # (e.g. 256 for IMAGENET1K_V1, 232 for most IMAGENET1K_V2), so take it from the preset.
+    resizeSize = preset.resize_size[0] if isinstance(preset.resize_size, (list, tuple)) else preset.resize_size
+    spec.setdefault("resize_size", int(resizeSize))
     spec.setdefault("mean", [float(value) for value in preset.mean])
     spec.setdefault("std", [float(value) for value in preset.std])
 
@@ -49,9 +57,15 @@ def _loadFeaturesForVersion(fileVersion):
             raise RuntimeError(f"features.json must define a non-empty '{section}' object")
 
     for name, entry in datasets.items():
-        missing = [key for key in _DATASET_REQUIRED_KEYS if key not in entry]
+        source = entry.get("source", "download")
+        if source not in ("download", "local"):
+            raise RuntimeError(f"features.json dataset '{name}' has unknown source '{source}' (use 'download' or 'local')")
+        sourceKeys = _LOCAL_DATASET_REQUIRED_KEYS if source == "local" else _DOWNLOADED_DATASET_REQUIRED_KEYS
+        missing = [key for key in _DATASET_REQUIRED_KEYS + sourceKeys if key not in entry]
         if missing:
             raise RuntimeError(f"features.json dataset '{name}' is missing: {', '.join(missing)}")
+        if source == "local" and (not isinstance(entry["local_files"], list) or not entry["local_files"]):
+            raise RuntimeError(f"features.json dataset '{name}' must list its files in a non-empty 'local_files' array")
 
     for modelName, entry in models.items():
         weightsByDataset = entry.get("weights_by_dataset")
@@ -125,6 +139,10 @@ def getDatasetSpec(datasetName):
     if datasetName not in datasets:
         raise ValueError(f"Unsupported dataset: {datasetName}")
     return datasets[datasetName]
+
+
+def isLocalDataset(datasetSpec):
+    return datasetSpec.get("source", "download") == "local"
 
 
 def getNormalization(modelSpec):

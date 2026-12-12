@@ -269,16 +269,25 @@ class StorageManager:
             raise ValueError("Attack parameters must be an object")
 
         attacks = copy.deepcopy(self.getAttacks())
+        name = " ".join(str(displayName or f"{attackLib} {attackName}").split())
+        # Attack names label every chart, so two attacks in a project can't share one (case and spacing ignored).
+        if any(self._attackNameKey(item) == name.casefold() for item in attacks):
+            raise ValueError(f"An attack named '{name}' already exists in this project. Choose a different display name.")
         attack = {
             "attackID": max((item.get("attackID", -1) for item in attacks), default=-1) + 1,
             "attackLib": attackLib,
             "attackName": attackName,
             "attackParams": attackParams,
-            "displayName": displayName or f"{attackLib} {attackName}",
+            "displayName": name,
         }
         attacks.append(attack)
         self._updateConfig(attacks=attacks)
         return attack
+
+    @staticmethod
+    def _attackNameKey(attack):
+        name = attack.get("displayName") or f"{attack.get('attackLib', '')} {attack.get('attackName', '')}"
+        return " ".join(str(name).split()).casefold()
 
     def deleteAttack(self, attackID):
         attacks = [attack for attack in self.getAttacks() if attack.get("attackID") != attackID]
@@ -320,23 +329,37 @@ class StorageManager:
         os.makedirs(attackDir, exist_ok=True)
         return attackDir
 
-    def commitRun(self, runId, results, retainedImages, runConfig):
-        """Publish a staged run only after its data and images have been written."""
+    def commitRun(self, runId, results, retainedImages, runConfig, saveAsSnapshot=False):
+        """Publish a staged run only after its data and images have been written.
+
+        With saveAsSnapshot, the run is also saved as a snapshot (named after its model and dataset) in the
+        same write, so it is never published unsaved.
+        """
         snapshotPath = os.path.join(self._runDir(runId), "snapshot.json")
         if os.path.exists(snapshotPath):
             raise ValueError("This run has already been committed")
+        createdAt = time.strftime("%Y-%m-%d %H:%M:%S")
         payload = {
             "schemaVersion": self.SNAPSHOT_SCHEMA_VERSION,
             "runId": runId,
-            "createdAt": time.strftime("%Y-%m-%d %H:%M:%S"),
-            "archived": False,
-            "archiveName": None,
+            "createdAt": createdAt,
+            "projectName": self.projectName,
+            "archived": bool(saveAsSnapshot),
+            "archiveName": self.defaultSnapshotName(runConfig) if saveAsSnapshot else None,
             "config": copy.deepcopy(runConfig),
             "results": results,
             "retainedImages": retainedImages,
         }
+        if saveAsSnapshot:
+            payload["archivedAt"] = createdAt
         self._writeJsonAtomic(snapshotPath, payload)
         self._writeJsonAtomic(self._latestPointerPath(), {"runId": runId})
+
+    @staticmethod
+    def defaultSnapshotName(runConfig):
+        # e.g. "RESNET-18 on CIFAR-10"; the snapshot list adds the run's date and time.
+        config = runConfig if isinstance(runConfig, dict) else {}
+        return f"{config.get('model') or 'Unknown model'} on {config.get('dataset') or 'unknown dataset'}"
 
     def abortRun(self, runId):
         """Discard a staged run that was never committed."""
@@ -405,6 +428,7 @@ class StorageManager:
                     "archiveName": snapshot.get("archiveName"),
                     "createdAt": snapshot.get("createdAt"),
                     "archivedAt": snapshot.get("archivedAt"),
+                    "projectName": snapshot.get("projectName"),
                 }
             )
         archived.sort(key=lambda item: str(item.get("archivedAt") or ""), reverse=True)
