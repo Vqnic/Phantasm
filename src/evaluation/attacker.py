@@ -170,7 +170,7 @@ def _runFoolboxAttack(model, images, labels, attack, normalization=None, device=
     if attackName == "FGSM":
         fbAttack = fb.attacks.FGSM()
         adversarialExamples, _, _ = fbAttack(fbModel, images, labels, epsilons=epsilon)
-    elif attackName == "PGD":
+    elif attackName in ("LinfPGD", "PGD"):  # "PGD" is the old name, kept so saved projects and runs still work.
         stepSize = attackParams.get("stepSize", 0.01)
         iterations = attackParams.get("iterations", 40)
         randomStart = bool(attackParams.get("randomStart", True))
@@ -387,7 +387,7 @@ def _runArtAttack(model, images, labels, attack, normalization=None, device="cpu
             verbose=False,
         )
         adversarialNumpy = artAttack.generate(imagesNumpy, y=labelsOneHot)
-    elif attackName == "SquareAttack":
+    elif attackName in ("LinfSquareAttack", "SquareAttack"):  # "SquareAttack" is the old name, kept so saved projects and runs still work.
         epsilon = attackParams.get("epsilon", 0.03)
         maxIterations = attackParams.get("maxIterations", 100)
         pInit = attackParams.get("pInit", 0.8)

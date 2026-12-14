@@ -12,6 +12,7 @@ ATTACK_COLORS = [
     "#A8E6CF",  # Light Green
 ]
 FAILED_ATTACK_COLOR = "#6b7280"  # Grey
+CLEAN_COLOR = "#22c55e"  # Green
 
 # Chart sizing: room for the axes plus a fixed width per bar (or donut), so a run with few attacks gets narrow
 # charts that sit side by side, and a run with many attacks gets full-width charts.
@@ -125,6 +126,39 @@ def buildDonutFigure(results):
     )
     return fig
 
+def buildBaselineBarFigure(title, yTitle, attackLabels, attackValues, attackColors, cleanValue):
+    # Bar chart of a 0-1 value per attack. With several attacks the clean value is a dashed line across the chart;
+    # with a single attack it stays a bar beside it. Returns the figure and its bar count.
+    showAsLine = len(attackValues) > 1
+    labels = attackLabels if showAsLine else ["Clean"] + attackLabels
+    values = attackValues if showAsLine else [cleanValue] + attackValues
+    colors = attackColors if showAsLine else [CLEAN_COLOR] + attackColors
+    fig = go.Figure(
+        go.Bar(
+            x=labels,
+            y=values,
+            marker_color=colors,
+            text=[f"{value * 100:.1f}%" for value in values],
+            textposition="outside",
+        )
+    )
+    if showAsLine:
+        fig.add_hline(
+            y=cleanValue,
+            line_dash="dash",
+            line_color=CLEAN_COLOR,
+            annotation_text=f"Clean Baseline ({cleanValue * 100:.1f}%)",
+            annotation_position="top right",
+            annotation_font_color=CLEAN_COLOR,
+        )
+    fig.update_layout(
+        title=title,
+        yaxis=dict(title=yTitle, range=[0, 1.1], tickformat=".0%"),
+        xaxis=dict(title="Attack")
+    )
+    return fig, len(labels)
+
+
 def displayResults(results):
     # The classification charts, each sized to its number of bars; narrow charts flow side by side.
     cleanAccuracy = results.get("cleanAccuracy", 0)
@@ -143,30 +177,16 @@ def displayResults(results):
         charts = [(buildDonutFigure(results), len(attacks) + 1, {"displayModeBar": False})]
 
         attackLabels = [a.get("displayName", f"{a['attackLib']}<br>{a['attackName']}") for a in attacks]
-        accuracies = [cleanAccuracy] + [a["robustAccuracy"] for a in attacks]
+        attackColors = [ATTACK_COLORS[i % len(ATTACK_COLORS)] for i in range(len(attacks))]
 
-        # Green for clean, then cycle through bright colors for each attack
-        bar_colors = ["#22c55e"] + [ATTACK_COLORS[i % len(ATTACK_COLORS)] for i in range(len(attacks))]
-        
-        fig = go.Figure(
-            go.Bar(
-                x=["Clean"] + attackLabels,
-                y=accuracies,
-                marker_color=bar_colors,
-                text=[f"{value * 100:.1f}%" for value in accuracies],
-                textposition="outside",
-            )
+        fig, barCount = buildBaselineBarFigure(
+            "Accuracy Across Attacks", "Accuracy", attackLabels,
+            [a["robustAccuracy"] for a in attacks], attackColors, cleanAccuracy,
         )
-        fig.update_layout(
-            title="Accuracy Across Attacks",
-            yaxis=dict(title="Accuracy", range=[0, 1.1], tickformat=".0%"),
-            xaxis=dict(title="Attack")
-        )
-        charts.append((fig, len(attacks) + 1, None))
+        charts.append((fig, barCount, None))
 
         # Second graph: successful adversarial samples (originally correct, now misclassified) per attack
         successCounts = [a["flipped"] for a in attacks]
-        attackColors = bar_colors[1:]
 
         countFig = go.Figure(
             go.Bar(
@@ -187,22 +207,11 @@ def displayResults(results):
         # Third graph: average probability the model assigns to the true class, before and after each attack
         hasConfidence = all("advTrueConfidence" in a for a in attacks)
         if hasConfidence:
-            trueConfidences = [attacks[0]["cleanTrueConfidence"]] + [a["advTrueConfidence"] for a in attacks]
-            confidenceFig = go.Figure(
-                go.Bar(
-                    x=["Clean"] + attackLabels,
-                    y=trueConfidences,
-                    marker_color=bar_colors,
-                    text=[f"{value * 100:.1f}%" for value in trueConfidences],
-                    textposition="outside",
-                )
+            confidenceFig, barCount = buildBaselineBarFigure(
+                "Average Confidence in the True Class", "Average Confidence", attackLabels,
+                [a["advTrueConfidence"] for a in attacks], attackColors, attacks[0]["cleanTrueConfidence"],
             )
-            confidenceFig.update_layout(
-                title="Average Confidence in the True Class",
-                yaxis=dict(title="Average Confidence", range=[0, 1.1], tickformat=".0%"),
-                xaxis=dict(title="Attack")
-            )
-            charts.append((confidenceFig, len(attacks) + 1, None))
+            charts.append((confidenceFig, barCount, None))
 
         displayChartsInRows(charts)
         if not hasConfidence:

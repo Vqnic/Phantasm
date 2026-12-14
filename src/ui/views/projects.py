@@ -14,24 +14,33 @@ TIPS = [
 
 def render():
     st.title("Projects")
+    hasProject = bool(state.getProject().projectName)
+    # Headings and boxes sit in separate rows so both boxes start at the same height.
+    projectHeading, runsHeading = st.columns(2, gap="large", vertical_alignment="center")
+    with projectHeading:
+        renderProjectHeading()
+    if hasProject:
+        runsHeading.subheader("Previous Runs")
     projectColumn, runsColumn = st.columns(2, gap="large")
     with projectColumn:
         renderProjectList()
-    if state.getProject().projectName:
+    if hasProject:
         with runsColumn:
             displayPreviousRuns()
+
+
+def renderProjectHeading():
+    with st.container(horizontal=True, vertical_alignment="center"):
+        st.subheader("Your Projects")
+        st.space("stretch")
+        if st.button("Create Project", key="open_add_project", disabled=state.isRunning()):
+            addProjectDialog()
 
 
 def renderProjectList():
     project = state.getProject()
     running = state.isRunning()
     projectNames = project.getProjects()
-
-    with st.container(horizontal=True, vertical_alignment="center"):
-        st.subheader("Your Projects")
-        st.space("stretch")
-        if st.button("Create Project", key="open_add_project", disabled=running):
-            addProjectDialog()
 
     if not projectNames:
         st.info("Add a project to start configuring attacks.")
@@ -104,7 +113,6 @@ def confirmDeleteProject(projectName):
 
 def displayPreviousRuns():
     # Every completed run is saved automatically. Choosing one shows it read-only on every page.
-    st.subheader("Previous Runs")
     project = state.getProject()
     runsById = {
         entry["runId"]: entry

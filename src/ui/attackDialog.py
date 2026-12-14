@@ -32,9 +32,9 @@ def addAttack():
         #case "AutoAttack":
         #    libraryOptions = ("example attack", "example attack") # Attacks offered by autoattack
         case "Foolbox":
-            libraryOptions = ("FGSM", "PGD", "LinfDeepFool", "L2PGD", "BoundaryAttack") # Attacks offered by foolbox
+            libraryOptions = ("FGSM", "LinfPGD", "LinfDeepFool", "L2PGD", "BoundaryAttack") # Attacks offered by foolbox
         case "ART":
-            libraryOptions = ("FGSM", "PGD", "APGD", "SquareAttack", "CarliniL2", "DeepFool") # Attacks offered by ART
+            libraryOptions = ("FGSM", "PGD", "APGD", "LinfSquareAttack", "CarliniL2", "DeepFool") # Attacks offered by ART
 
     attackName = None
     if library : # Only let them actually pick this out if they already specified the library
@@ -57,7 +57,7 @@ def addAttack():
             help="Maximum perturbation magnitude for FGSM."
         )
         attackParams["epsilon"] = float(epsilon)
-    elif attackName == "PGD":
+    elif attackName in ("PGD", "LinfPGD"):
         epsilon = st.number_input(
             "Epsilon",
             min_value=0.0001,
@@ -341,7 +341,7 @@ def addAttack():
             "iterations": int(iterations),
             "randomStart": bool(randomStart),
         })
-    elif attackName == "SquareAttack":
+    elif attackName == "LinfSquareAttack":
         epsilon = st.number_input(
             "Epsilon",
             min_value=0.0001,
