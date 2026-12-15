@@ -2,8 +2,8 @@ adversarial-robustness-toolbox==1.20.1
 cleverhans==4.0.0
 foolbox==3.3.4
 streamlit==1.65.0
-torch
-torchvision
+torch==2.9.1
+torchvision==0.24.1
 plotly==7.1.0
 Pillow==12.3.0
 scipy==1.17.1
