@@ -51,12 +51,12 @@
                 "ImageNet": {
                     "builder": "torchvision",
                     "architecture": "regnet_y_400mf",
-                    "weights": "IMAGENET1K_V2"
+                    "weights": "IMAGENET1K_V1"
                 },
                 "ImageNetV2": {
                     "builder": "torchvision",
                     "architecture": "regnet_y_400mf",
-                    "weights": "IMAGENET1K_V2"
+                    "weights": "IMAGENET1K_V1"
                 }
             }
         },
@@ -66,12 +66,12 @@
                 "ImageNet": {
                     "builder": "torchvision",
                     "architecture": "regnet_y_800mf",
-                    "weights": "IMAGENET1K_V2"
+                    "weights": "IMAGENET1K_V1"
                 },
                 "ImageNetV2": {
                     "builder": "torchvision",
                     "architecture": "regnet_y_800mf",
-                    "weights": "IMAGENET1K_V2"
+                    "weights": "IMAGENET1K_V1"
                 }
             }
         },
@@ -91,12 +91,12 @@
                 "ImageNet": {
                     "builder": "torchvision",
                     "architecture": "regnet_x_400mf",
-                    "weights": "IMAGENET1K_V2"
+                    "weights": "IMAGENET1K_V1"
                 },
                 "ImageNetV2": {
                     "builder": "torchvision",
                     "architecture": "regnet_x_400mf",
-                    "weights": "IMAGENET1K_V2"
+                    "weights": "IMAGENET1K_V1"
                 }
             }
         }
