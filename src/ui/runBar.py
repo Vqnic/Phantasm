@@ -7,12 +7,14 @@ import streamlit as st
 from src.jobs.jobStore import ActiveJobExistsError, InvalidJobStateError, JobNotFoundError
 from src.jobs import workerLock
 from src.resources import catalog
-from src.ui import common, state
+from src.ui import common, exportTasks, state
 
 
 def render():
     # One compact row: what's open (left), the latest run's status, and the main action (right).
     project = state.getProject()
+    for message, icon in st.session_state.pop("exportNotices", []):
+        st.toast(message, icon=icon)
     with st.container(border=True, horizontal=True, vertical_alignment="center", gap="medium"):
         if not project.projectName:
             st.markdown("No project selected")
@@ -22,7 +24,7 @@ def render():
         viewing = state.getViewingSnapshot()
         if viewing:
             st.markdown(f"**{project.projectName}** · Viewing previous run **{viewing['name']}** (read-only)")
-            st.space("stretch")
+            displayStatus()
             st.button(
                 "Back to current project", key="back_to_current_project",
                 icon=":material/undo:", on_click=state.stopViewingSnapshot,
@@ -30,8 +32,7 @@ def render():
             return
 
         st.markdown(describeRun(project))
-        displayJobStatus()
-        st.space("stretch")
+        displayStatus()
         renderRunControls()
 
 
@@ -103,17 +104,44 @@ def submitRun():
 
 
 @st.fragment(run_every=1)
-def displayJobStatus():
-    # The latest run's status as a small badge. Refreshes every second; a change in the job's state reruns the
-    # whole app so the buttons update.
+def displayStatus():
+    # The middle of the bar: badges for the latest run and for any image exports in progress. It takes all the
+    # space between the description and the buttons, and refreshes every second.
     project = state.getProject()
     job = state.getJobStore().latest(project.projectName) if project.projectName else None
+    # A change in the job's state reruns the whole app so the buttons update.
     if state.jobSignature(job) != st.session_state.get("observedJob"):
         st.rerun()
-    if not job or state.isReadOnly():
-        return
-    with st.container(horizontal=True, vertical_alignment="center", gap="small"):
-        _showStatus(project, job)
+    runningExports = _checkExports()
+    with st.container(horizontal=True, vertical_alignment="center", gap="small", wrap=True):
+        if job and not state.isReadOnly():
+            _showStatus(project, job)
+        for _, status in runningExports:
+            percent = f" · {status['done'] / status['total']:.0%}" if status["total"] else ""
+            st.badge(
+                f"Exporting {status['label']} images{percent}", color="blue", icon=":material/download:",
+                help=f"{status['done']:,} of {status['total']:,} image pairs written. You can keep using the app.",
+            )
+
+
+def _checkExports():
+    # Returns the image exports in progress. When one finishes, a notice is queued and the whole app reruns, so
+    # the Results page swaps its Export button for the saved file's location.
+    running = exportTasks.runningExports()
+    runningKeys = [key for key, _ in running]
+    previousKeys = st.session_state.get("observedExports", [])
+    st.session_state.observedExports = runningKeys
+    finishedKeys = [key for key in previousKeys if key not in runningKeys]
+    if finishedKeys:
+        notices = st.session_state.setdefault("exportNotices", [])
+        for key in finishedKeys:
+            status = exportTasks.getStatus(key)
+            if status["error"]:
+                notices.append((f":red[{status['label']} export failed: {status['error']}]", "⚠️"))
+            else:
+                notices.append((f"{status['label']} images exported.", "✅"))
+        st.rerun()
+    return running
 
 
 def _showStatus(project, job):

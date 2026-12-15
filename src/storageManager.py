@@ -525,22 +525,65 @@ class StorageManager:
         return buffer.getvalue(), f"{fileStem}.zip"
 
     def generateAttackImagesZip(self, attackInfo, reviewData, datasetClassNames=None):
+        """Return a zip of every image pair for one attack as bytes, or None when there are no images."""
+        zipBuffer = io.BytesIO()
+        if self._writeAttackImagesZip(zipBuffer, attackInfo, reviewData, datasetClassNames) == 0:
+            return None
+        return zipBuffer.getvalue()
+
+    @staticmethod
+    def attackImagesZipFileName(attackInfo):
+        displayName = attackInfo.get("displayName", f"{attackInfo.get('attackLib', '')} {attackInfo.get('attackName', '')}")
+        safeDisplayName = sanitizeFileComponent(displayName)
+        safeAttackName = sanitizeFileComponent(attackInfo.get("attackName", "attack"))
+        return f"{safeDisplayName}_{safeAttackName}_all_images.zip"
+
+    def _attackImagesExportDir(self, runId):
+        return os.path.join(self._runDir(runId), "exports")
+
+    def getAttackImagesExportPath(self, runId, attackInfo):
+        """Path of this run's saved all-images zip for an attack, or None if it has not been exported."""
+        exportPath = os.path.join(self._attackImagesExportDir(runId), self.attackImagesZipFileName(attackInfo))
+        return exportPath if os.path.isfile(exportPath) else None
+
+    def exportAttackImagesZip(self, runId, attackInfo, reviewData, datasetClassNames=None, progressCallback=None):
+        """Write every image pair for one attack to a zip in the run's exports folder.
+
+        Writes straight to disk (not memory) through a temporary file, so a failed export leaves nothing behind.
+        progressCallback(done, total), if given, is called as pairs are written.
+        Returns the zip's path, or None when there are no images to export.
+        """
+        exportDir = self._attackImagesExportDir(runId)
+        os.makedirs(exportDir, exist_ok=True)
+        exportPath = os.path.join(exportDir, self.attackImagesZipFileName(attackInfo))
+        fd, tempPath = tempfile.mkstemp(dir=exportDir, suffix=".tmp")
+        os.close(fd)
+        try:
+            if self._writeAttackImagesZip(tempPath, attackInfo, reviewData, datasetClassNames, progressCallback) == 0:
+                return None
+            os.replace(tempPath, exportPath)
+            return exportPath
+        finally:
+            if os.path.exists(tempPath):
+                os.remove(tempPath)
+
+    def _writeAttackImagesZip(self, zipTarget, attackInfo, reviewData, datasetClassNames=None, progressCallback=None):
+        # Write every image pair for one attack into zipTarget (a path or a file object); returns the pair count.
         if datasetClassNames is None:
             datasetClassNames = []
         
         if not isinstance(reviewData, dict):
-            return None
+            return 0
         
         retainedPairs = reviewData.get("pairs", [])
         if not isinstance(retainedPairs, list) or len(retainedPairs) == 0:
-            return None
+            return 0
         
         displayName = attackInfo.get("displayName", f"{attackInfo.get('attackLib', '')} {attackInfo.get('attackName', '')}")
         
-        zipBuffer = io.BytesIO()
         imageCount = 0
         
-        with zipfile.ZipFile(zipBuffer, mode="w", compression=zipfile.ZIP_DEFLATED) as zipFile:
+        with zipfile.ZipFile(zipTarget, mode="w", compression=zipfile.ZIP_DEFLATED) as zipFile:
             # Create a summary file with metadata
             summaryLines = [
                 f"Attack Export Summary",
@@ -570,6 +613,8 @@ class StorageManager:
             
             # Add all image pairs
             for sampleIndex, pair in enumerate(retainedPairs):
+                if progressCallback and sampleIndex % 100 == 0:
+                    progressCallback(sampleIndex, len(retainedPairs))
                 originalImagePath = pair.get("originalImagePath")
                 adversarialImagePath = pair.get("adversarialImagePath")
                 
@@ -646,12 +691,10 @@ class StorageManager:
             
             # Write summary to ZIP
             zipFile.writestr("SUMMARY.txt", "\n".join(summaryLines))
+        if progressCallback:
+            progressCallback(len(retainedPairs), len(retainedPairs))
         
-        if imageCount == 0:
-            return None
-        
-        zipBuffer.seek(0)
-        return zipBuffer.getvalue()
+        return imageCount
 
     @staticmethod
     def createAttackSignature(attackInfo):

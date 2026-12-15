@@ -4,9 +4,8 @@ import streamlit as st
 import torch
 from PIL import Image
 
-import src.storageManager as storageManager
 from src.insights import graphs
-from src.ui import state
+from src.ui import exportTasks, state
 
 
 def getAttackReviewAvailability(attackInfo):
@@ -168,9 +167,6 @@ def reviewGeneratedImagesDialog(attackInfo, reviewData=None):
         st.warning("Selected sample cannot be exported because image data is unavailable.")
         return
     zipBytes, selectedFilename = selectedExport
-    safeAttackName = storageManager.sanitizeFileComponent(attackInfo.get("attackName", "attack"))
-    displayName = attackInfo.get("displayName", f"{attackInfo.get('attackLib', '')} {attackInfo.get('attackName', '')}")
-    safeDisplayName = storageManager.sanitizeFileComponent(displayName)
 
     # Add download buttons to left column
     with col_left:
@@ -184,24 +180,44 @@ def reviewGeneratedImagesDialog(attackInfo, reviewData=None):
             width="stretch",
         )
         
-        # Export all images button with caching
-        cacheKey = f"export_all_zip_{attackInfo.get('attackID')}"
-        if cacheKey not in st.session_state:
-            allImagesZipBytes = state.getProject().generateAttackImagesZip(attackInfo, reviewData, datasetClassNames)
-            st.session_state[cacheKey] = allImagesZipBytes
-        else:
-            allImagesZipBytes = st.session_state[cacheKey]
-        
-        if allImagesZipBytes is not None and len(allImagesZipBytes) > 0:
-            fileName = f"{safeDisplayName}_{safeAttackName}_all_images.zip"
-            
-            st.download_button(
-                "Download All Images",
-                data=allImagesZipBytes,
-                file_name=fileName,
-                mime="application/zip",
-                key=f"download_all_{attackInfo.get('attackID')}",
-                width="stretch",
-            )
-        else:
-            st.warning("Could not generate ZIP file.")
+        renderExportAllImages(attackInfo, reviewData, datasetClassNames)
+
+
+def renderExportAllImages(attackInfo, reviewData, datasetClassNames):
+    # All of an attack's images can run to gigabytes, so they are zipped only when asked for, straight to a file
+    # in this run's folder, in the background so the export carries on while the user moves around the app.
+    runId = st.session_state.get("runId")
+    if not runId:
+        return
+    project = state.getProject()
+    exportKey = exportTasks.exportKey(runId, attackInfo.get("attackID"))
+    status = exportTasks.getStatus(exportKey)
+    if status and status["running"]:
+        # Its progress is shown in the bar at the bottom, which redraws the page when the export finishes.
+        st.button(
+            "Exporting All Images…", key=f"export_all_{exportKey}", width="stretch", disabled=True,
+            help="Progress is shown in the bar at the bottom of the page.",
+        )
+        return
+    if status and status["error"]:
+        st.warning(f"Export failed: {status['error']}")
+
+    exportPath = project.getAttackImagesExportPath(runId, attackInfo)
+    if exportPath:
+        st.caption(f"All images saved to:  \n`{exportPath}`")
+        return
+    if st.button(
+        "Export All Images",
+        key=f"export_all_{exportKey}",
+        width="stretch",
+        help="Saves every image pair from this attack, with labels and predictions, as a zip in this run's folder.",
+    ):
+        displayName = attackInfo.get("displayName", f"{attackInfo.get('attackLib', '')} {attackInfo.get('attackName', '')}")
+        exportTasks.start(
+            exportKey,
+            lambda progress: project.exportAttackImagesZip(
+                runId, attackInfo, reviewData, datasetClassNames, progressCallback=progress
+            ),
+            label=displayName,
+        )
+        st.rerun()  # redraw the page so the bottom bar shows the export

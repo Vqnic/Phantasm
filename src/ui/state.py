@@ -67,10 +67,12 @@ def loadRunSnapshotIntoSession(snapshot=None):
         st.session_state.attackResults = snapshot.get("results")
         st.session_state.retainedAttackImages = snapshot.get("retainedImages")
         st.session_state.runCreatedAt = snapshot.get("createdAt")
+        st.session_state.runId = snapshot.get("runId")
     else:
         st.session_state.pop("attackResults", None)
         st.session_state.pop("retainedAttackImages", None)
         st.session_state.pop("runCreatedAt", None)
+        st.session_state.pop("runId", None)
 
 
 def getViewingSnapshot():
